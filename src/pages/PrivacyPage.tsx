@@ -60,10 +60,10 @@ export default function PrivacyPage() {
         {TOGGLES.map(([k, label, desc]) => (
           <ToggleRow key={k} label={label} desc={desc} on={extras.privacy[k]} onToggle={() => updateExtras({ privacy: { ...extras.privacy, [k]: !extras.privacy[k] } })} />
         ))}
-        {/* TODO(content): link the real privacy policy and terms pages. */}
+        {/* TODO(content): link the real privacy policy page. */}
         <div className="row" style={{ gap: 16, padding: '14px 0', fontSize: 14 }}>
           <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }}>Privacy policy</button>
-          <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }}>Terms of use</button>
+          <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => navigate('/terms')}>Terms of use</button>
         </div>
       </div>
 

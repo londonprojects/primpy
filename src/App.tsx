@@ -17,6 +17,7 @@ import ReviewPage from './pages/ReviewPage';
 import AccountPage from './pages/AccountPage';
 import WalletPage from './pages/WalletPage';
 import PrivacyPage from './pages/PrivacyPage';
+import TermsPage from './pages/TermsPage';
 import SavedPage from './pages/SavedPage';
 import InboxPage from './pages/InboxPage';
 import GiftPage from './pages/GiftPage';
@@ -81,6 +82,7 @@ export default function App() {
           <Route path="/account" element={<AccountPage />} />
           <Route path="/account/payments" element={<WalletPage />} />
           <Route path="/account/privacy" element={<PrivacyPage />} />
+          <Route path="/terms" element={<TermsPage />} />
           <Route path="/saved" element={<SavedPage />} />
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/gift" element={<GiftPage />} />
