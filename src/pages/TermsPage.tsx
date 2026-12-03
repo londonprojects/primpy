@@ -27,6 +27,13 @@ const SECTIONS: [string, string[]][] = [
     ],
   ],
   [
+    'Prices and fees',
+    [
+      'Treatment prices are set by each venue, not by Primpy, and are shown before you confirm a booking. A venue may change its prices at any time, but the price shown when you book is the price that applies to that booking.',
+      'Some venues ask for a deposit, set as a percentage of the treatment price. Where a deposit applies, the amount is shown before you pay. Primpy does not add a separate booking or service fee on top of the venue’s price.',
+    ],
+  ],
+  [
     'Payments',
     [
       'You pay a deposit or the full amount at booking only where the venue requires it. Otherwise you pay the venue on the day.',
