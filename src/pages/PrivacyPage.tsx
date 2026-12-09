@@ -60,6 +60,10 @@ export default function PrivacyPage() {
         {TOGGLES.map(([k, label, desc]) => (
           <ToggleRow key={k} label={label} desc={desc} on={extras.privacy[k]} onToggle={() => updateExtras({ privacy: { ...extras.privacy, [k]: !extras.privacy[k] } })} />
         ))}
+        <p className="muted" style={{ fontSize: 13, lineHeight: 1.5, margin: '4px 0 0' }}>
+          We use PostHog (EU) for anonymous visitor statistics; it doesn't use cookies. While you're logged in it only runs
+          if Product analytics is on.
+        </p>
         {/* TODO(content): link the real privacy policy and terms pages. */}
         <div className="row" style={{ gap: 16, padding: '14px 0', fontSize: 14 }}>
           <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }}>Privacy policy</button>
