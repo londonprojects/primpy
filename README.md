@@ -54,9 +54,17 @@ A multi-treatment booking is **one** `appointments` doc: `serviceName` joins the
 `paymentIntentId`, `rescheduledAt`. Venue docs may set `depositFraction` (0.2) or
 `depositPercent` (20), `phone` and `photos[]`.
 
-Rescheduling updates `date` / `time` on the existing doc. Slot availability reads other
-`appointments` for the venue and date; if the security rules don't allow that, every slot shows as
-free and Snip stays the source of truth.
+Rescheduling updates `date` / `time` on the existing doc. Customers can only read their own
+appointments, so the time picker gets busy minute ranges (no names or details) from the
+`primpy_busySlots` callable function (`functions/availability.js`). If that call fails the picker
+says so and the venue confirms.
+
+Primpy bookings are created and moved by the `primpy_createBooking` / `primpy_rescheduleBooking`
+callable functions (`functions/booking.js`), not by the browser. They price the treatments from the
+venue's `barberServices`, check the slot (listed times, Mon–Sat, within 14 days, not past, London
+time) and take a per-venue-day lock (`primpySlotLocks`) inside a transaction, so two people can't
+book the same time. The rules refuse direct Primpy creates; customers may only cancel directly.
+Bookings made in the Snip app don't take the lock.
 
 ## Getting started
 
@@ -91,6 +99,11 @@ API at `VITE_API_BASE_URL` (see `src/services/payments.ts`):
 
 Both take `Authorization: Bearer <Firebase ID token>`. **These endpoints still need building on the
 Express server.**
+
+The rules only let the browser create a booking with `amountPaid: 0`. A deposit / full booking
+must carry the `paymentIntentId` (`pi_…`) it was paid with, and the payments server's Stripe webhook
+should set `amountPaid` (with the Admin SDK) after checking that PaymentIntent succeeded and belongs
+to that customer and booking. Until then, prepaid bookings show £0 paid online.
 
 ### Not wired to a backend yet
 
