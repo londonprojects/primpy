@@ -1,10 +1,14 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "primpy",
+  // Only handles the PostHog proxy (/k7/*, see worker/posthogProxy.js); everything else is plain static assets
+  "main": "worker/index.js",
   "compatibility_date": "2026-10-19",
   "observability": { "enabled": true },
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/k7/*"]
   }
 }

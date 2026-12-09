@@ -16,7 +16,9 @@ export function startAnalytics() {
   import('posthog-js')
     .then(({ default: posthog }) => {
       posthog.init(POSTHOG_TOKEN, {
-        api_host: 'https://eu.i.posthog.com',
+        // Sent through our own domain (/k7, the Worker's PostHog proxy) so ad blockers don't drop it
+        api_host: '/k7',
+        ui_host: 'https://eu.posthog.com', // links from the toolbar go to PostHog itself, not the proxy
         defaults: '2026-08-30',
         cookieless_mode: 'always',
         person_profiles: 'never',
