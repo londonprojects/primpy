@@ -3,7 +3,7 @@ import { useAuth } from './context/AuthContext';
 import { useUserData } from './context/UserDataContext';
 
 // Cookieless visitor statistics (PostHog, EU). The token is a public, write-only project key.
-// persistence: 'memory' stores nothing on the device, so no cookie banner is needed.
+// cookieless_mode: 'always' stores nothing on the device, so no cookie banner is needed.
 const POSTHOG_TOKEN = 'phc_tG9FdZwJuqq6LUNSVPsPCYJLr9zYkLRtEAjbL9UuqR2D';
 
 // Business back office, and links that carry one-time codes, are not tracked
@@ -18,8 +18,8 @@ export function startAnalytics() {
       posthog.init(POSTHOG_TOKEN, {
         api_host: 'https://eu.i.posthog.com',
         defaults: '2026-08-30',
-        persistence: 'memory',
-        person_profiles: 'identified_only',
+        cookieless_mode: 'always',
+        person_profiles: 'never',
         disable_session_recording: true,
         before_send: (event) => {
           if (!event || !allowed) return null;
