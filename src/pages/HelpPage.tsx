@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 // TODO(content): placeholder policy wording — confirm with the business before launch.
 const TILES = [
@@ -17,6 +18,7 @@ const FAQ: [string, string][] = [
 
 export default function HelpPage() {
   const [open, setOpen] = useState(0);
+  const navigate = useNavigate();
   return (
     <div className="wrap w880 page">
       <h1 className="h-flow" style={{ marginBottom: 24 }}>Help &amp; policies</h1>
@@ -28,6 +30,15 @@ export default function HelpPage() {
             <div style={{ color: t.body, fontSize: 14, marginTop: 4, lineHeight: 1.45 }}>{t.text}</div>
           </div>
         ))}
+      </div>
+      <div className="card row" style={{ marginBottom: 40, padding: 22, gap: 16 }}>
+        <div style={{ flex: '1 1 260px' }}>
+          <div style={{ fontWeight: 700, fontSize: 17 }}>Fees</div>
+          <div className="muted" style={{ fontSize: 14, marginTop: 2 }}>What you pay when you book — Primpy charges no booking fee.</div>
+        </div>
+        <button className="btn btn-ink btn-sm h48 btn-bold" style={{ fontSize: 15, padding: '0 20px' }} onClick={() => navigate('/fees')}>
+          View fees
+        </button>
       </div>
       <h2 className="display" style={{ fontWeight: 700, fontSize: 26, margin: '0 0 10px' }}>Common questions</h2>
       <div style={{ borderTop: '1px solid var(--line)' }}>
