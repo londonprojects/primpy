@@ -4,7 +4,8 @@
  *
  * Crawls a locally served build the way Ahrefs Site Audit does: raw HTML, no
  * JavaScript, starting at "/" plus every sitemap URL and following only
- * <a href> links. Fails on the regressions that showed up as Site Audit
+ * <a href> links, skipping paths robots.txt disallows for AhrefsSiteAudit
+ * (its own group, else "*"). Fails on the regressions that showed up as Site Audit
  * errors: orphan pages, sitemap URLs that aren't 200 or are noindex, broken
  * internal links, pages with no links, and missing or bad title, meta
  * description, H1 and canonical tags.
@@ -19,6 +20,7 @@
  *   --wait SECONDS      wait up to this long for --base to answer (default 0)
  *   --max-pages N       stop after crawling N URLs (default 1000)
  *   --skip REGEX        don't crawl paths matching REGEX (repeatable)
+ *   --ignore-robots     crawl paths robots.txt disallows too
  *   --allow RULE=REGEX  don't report RULE for paths matching REGEX (repeatable)
  *   --title-max N       longest allowed <title>, in characters (default 70)
  *   --desc-min N        shortest allowed meta description (default 100)
@@ -39,7 +41,7 @@ const TIMEOUT_MS = 20000
 
 // ---------- options ----------
 function parseArgs(argv) {
-  const o = { skip: [], allow: [], wait: 0, maxPages: 1000, titleMax: 70, descMin: 100, descMax: 160, strict: false }
+  const o = { skip: [], allow: [], wait: 0, maxPages: 1000, titleMax: 70, descMin: 100, descMax: 160, strict: false, ignoreRobots: false }
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split(/=(.*)/s, 2)
     const val = () => (inline !== undefined ? inline : argv[++i])
@@ -58,8 +60,9 @@ function parseArgs(argv) {
       case '--desc-min': o.descMin = Number(val()); break
       case '--desc-max': o.descMax = Number(val()); break
       case '--strict': o.strict = true; break
+      case '--ignore-robots': o.ignoreRobots = true; break
       case '-h': case '--help':
-        console.log('Usage: node seo-smoke-test.mjs --base http://127.0.0.1:8787 [--origin https://example.com] [--wait 60] [--skip REGEX] [--allow RULE=REGEX]')
+        console.log('Usage: node seo-smoke-test.mjs --base http://127.0.0.1:8787 [--origin https://example.com] [--wait 60] [--skip REGEX] [--allow RULE=REGEX] [--ignore-robots]')
         process.exit(0)
         break
       default:
@@ -179,6 +182,44 @@ else {
   sitemapRefs = [...robots.body.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1])
   if (blocksEverything(robots.body)) warn('robots-txt', '/robots.txt', 'User-agent: * is disallowed from the whole site')
 }
+const robotsRules = robots.status === 200 && !opts.ignoreRobots ? rulesFor(robots.body, ['ahrefssiteaudit', '*']) : []
+const robotsAllows = (path) => {
+  // RFC 9309: the longest matching rule wins; Allow wins a tie.
+  let best = null
+  for (const r of robotsRules) {
+    if (!r.re.test(path)) continue
+    if (!best || r.len > best.len || (r.len === best.len && r.allow)) best = r
+  }
+  return !best || best.allow
+}
+function rulesFor(txt, tokens) {
+  // Rules of the first group (in token order) whose User-agent matches; groups
+  // naming the same agent are merged. Patterns support * and a trailing $.
+  const groups = []
+  let cur = null
+  let inRules = false
+  for (const raw of txt.split(/\r?\n/)) {
+    const m = raw.replace(/#.*/, '').match(/^\s*([\w-]+)\s*:\s*(.*?)\s*$/)
+    if (!m) continue
+    const [k, v] = [m[1].toLowerCase(), m[2]]
+    if (k === 'user-agent') {
+      if (!cur || inRules) { cur = { agents: [], rules: [] }; groups.push(cur); inRules = false }
+      cur.agents.push(v.toLowerCase())
+      continue
+    }
+    if (k === 'sitemap' || !cur) continue
+    inRules = true
+    if ((k === 'allow' || k === 'disallow') && v) {
+      const src = v.replace(/[.+?^{}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\$(?!$)/g, '\\$')
+      cur.rules.push({ allow: k === 'allow', len: v.length, re: new RegExp(`^${src}`) })
+    }
+  }
+  for (const t of tokens) {
+    const hit = groups.filter((g) => g.agents.includes(t))
+    if (hit.length) return hit.flatMap((g) => g.rules)
+  }
+  return []
+}
 function blocksEverything(txt) {
   // True when the "*" group has "Disallow: /" and no Allow lines.
   let agents = []
@@ -256,8 +297,16 @@ const seen = new Set(['/', ...sitemapPaths])
 let frontier = [...seen]
 let crawled = 0
 let capped = false
+const robotsBlocked = new Set()
+for (const p of new Set(sitemapPaths)) {
+  if (!robotsAllows(p)) warn('sitemap-url', p, 'in the sitemap but disallowed by robots.txt, so crawlers skip it')
+}
 while (frontier.length) {
-  const batch = frontier.filter((p) => !opts.skip.some((re) => re.test(p)))
+  const batch = frontier.filter((p) => {
+    if (opts.skip.some((re) => re.test(p))) return false
+    if (!robotsAllows(p)) { robotsBlocked.add(p); return false }
+    return true
+  })
   frontier = []
   const room = opts.maxPages - crawled
   if (batch.length > room) { capped = true; batch.length = Math.max(room, 0) }
@@ -385,7 +434,7 @@ if (opts.strict) for (const f of findings) f.level = 'FAIL'
 const fails = findings.filter((f) => f.level === 'FAIL')
 const warns = findings.filter((f) => f.level === 'WARN')
 console.log(`SEO smoke test: ${opts.base} as ${origin || '(unknown origin)'}`)
-console.log(`Crawled ${pages.size} URLs: ${sitemapPaths.length} from the sitemap, ${indexable.length} indexable pages checked\n`)
+console.log(`Crawled ${pages.size} URLs: ${sitemapPaths.length} from the sitemap, ${indexable.length} indexable pages checked${robotsBlocked.size ? `; ${robotsBlocked.size} skipped (disallowed by robots.txt)` : ''}\n`)
 if (findings.length) {
   const w = (k) => Math.max(...findings.map((f) => f[k].length))
   const [rw, pw] = [w('rule'), Math.min(w('path'), 48)]
@@ -401,5 +450,7 @@ if (findings.length) {
 console.log(`${fails.length} failure${fails.length === 1 ? '' : 's'}, ${warns.length} warning${warns.length === 1 ? '' : 's'}`)
 if (fails.length) {
   console.log('\nFix the page, or allow a deliberate exception with --allow RULE=PATH_REGEX in the workflow.')
-  process.exit(1)
+  // exitCode, not process.exit(): exiting at once can cut off long output still
+  // being written to a pipe (as in CI).
+  process.exitCode = 1
 }
