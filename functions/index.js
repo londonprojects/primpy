@@ -11,16 +11,26 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getAuth } from 'firebase-admin/auth'
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore'
-import { onCall, HttpsError } from 'firebase-functions/v2/https'
+import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https'
 import { defineSecret } from 'firebase-functions/params'
 import { bookingEmails, changeKind, alertKey } from './emails.js'
 import { sendEmail } from './send.js'
 import { busyRanges, parseBusyRequest } from './availability.js'
 import { BookingError, checkSlot, clashes, lockId, paymentFields, resolveTreatments } from './booking.js'
+import {
+  MAX_BODY_BYTES,
+  bodyExceedsLimit,
+  buildListingPatch,
+  evaluateRateLimit,
+  isJsonContentType,
+  validateListingInput,
+  verifyApiKey,
+} from './venueListingApi.js'
 
 initializeApp()
 const db = getFirestore()
 const RESEND_API_KEY = defineSecret('PRIMPY_RESEND_API_KEY')
+const LISTING_API_KEY = defineSecret('PRIMPY_LISTING_API_KEY')
 const EMAIL_FROM = process.env.PRIMPY_EMAIL_FROM || 'Primpy <bookings@primpy.app>'
 const SITE_URL = process.env.PRIMPY_SITE_URL || 'https://primpy.app'
 const opts = { document: 'appointments/{apptId}', region: 'europe-west2', secrets: [RESEND_API_KEY] }
@@ -187,3 +197,130 @@ export const primpy_rescheduleBooking = onCall({ region: 'europe-west2' }, async
     throw asHttps(e)
   }
 })
+
+/* ---------- Server-to-server venue listing upsert API ---------- */
+
+const RATE_LIMIT_DOC = 'apiRateLimits/primpy_upsertVenueListing'
+const LISTING_LOG_COLLECTION = 'primpyListingApiLog'
+
+/** Find an existing venue doc by normalised name+postcode key first, then by website domain. */
+async function findMatch(input) {
+  if (input.nameKey) {
+    const byName = await db.collection('users').where('nameKey', '==', input.nameKey).limit(1).get()
+    if (!byName.empty) {
+      const snap = byName.docs[0]
+      return { id: snap.id, ref: snap.ref, data: snap.data(), matchedBy: 'nameKey' }
+    }
+  }
+  if (input.websiteDomain) {
+    const byDomain = await db.collection('users').where('websiteDomain', '==', input.websiteDomain).limit(1).get()
+    if (!byDomain.empty) {
+      const snap = byDomain.docs[0]
+      return { id: snap.id, ref: snap.ref, data: snap.data(), matchedBy: 'websiteDomain' }
+    }
+  }
+  return null
+}
+
+/** Enforce 60 calls/hour in a Firestore transaction via apiRateLimits/primpy_upsertVenueListing. */
+async function checkListingRateLimit() {
+  const ref = db.doc(RATE_LIMIT_DOC)
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    const result = evaluateRateLimit(snap.exists ? snap.data() : null, Date.now())
+    if (result.allowed) {
+      tx.set(ref, result.nextState)
+    }
+    return result
+  })
+}
+
+/**
+ * Server-to-server HTTPS endpoint for ops agents to create, update or unlist a
+ * Primpy venue listing in `users` (role: 'barber'). Never sends email or
+ * notifications to the venue.
+ *
+ * Secret: PRIMPY_LISTING_API_KEY
+ *   firebase functions:secrets:set PRIMPY_LISTING_API_KEY --project currentlyremote-snip
+ *
+ * TODO(auth): v1 intentionally does NOT create a Firebase Auth user — booking
+ * alerts already fall back to the venue doc's `contactEmail` (see `userInfo()`
+ * above). A later version should offer the venue a login so it can manage its
+ * own listing.
+ */
+export const primpy_upsertVenueListing = onRequest(
+  { region: 'europe-west2', secrets: [LISTING_API_KEY] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST')
+      res.status(405).json({ error: 'Method not allowed. Use POST.' })
+      return
+    }
+
+    if (!verifyApiKey(req.get('x-api-key'), LISTING_API_KEY.value())) {
+      res.status(401).json({ error: 'Unauthorized.' })
+      return
+    }
+
+    if (bodyExceedsLimit(req, MAX_BODY_BYTES)) {
+      res.status(413).json({ error: 'Request body exceeds 10 KB limit.' })
+      return
+    }
+
+    if (!isJsonContentType(req.get('content-type'))) {
+      res.status(415).json({ error: 'Content-Type must be application/json.' })
+      return
+    }
+
+    const rate = await checkListingRateLimit()
+    if (!rate.allowed) {
+      res.set('Retry-After', String(rate.retryAfterSec))
+      res.status(429).json({ error: 'Rate limit exceeded. Try again later.' })
+      return
+    }
+
+    const validated = validateListingInput(req.body)
+    if (!validated.ok) {
+      res.status(400).json({ error: 'Validation failed.', errors: validated.errors })
+      return
+    }
+    const input = validated.value
+
+    const match = await findMatch(input)
+    if (input.status === 'unlisted' && !match) {
+      res.status(404).json({ error: 'Venue listing not found.' })
+      return
+    }
+
+    const { patch, changedFields, action } = buildListingPatch(input, match ? match.data : null)
+    let venueId
+    let created = false
+    if (match) {
+      venueId = match.id
+      await match.ref.set(patch, { merge: true })
+    } else {
+      const ref = db.collection('users').doc()
+      venueId = ref.id
+      created = true
+      await ref.set(patch)
+    }
+
+    const matchedBy = match ? match.matchedBy : null
+    await db.collection(LISTING_LOG_COLLECTION).add({
+      timestamp: FieldValue.serverTimestamp(),
+      venueId,
+      action,
+      matchedBy,
+      source: input.source || null,
+      changedFields,
+    })
+
+    const baseUrl = SITE_URL.replace(/\/+$/, '')
+    res.status(created ? 201 : 200).json({
+      id: venueId,
+      created,
+      matchedBy,
+      url: `${baseUrl}/venue/${venueId}`,
+    })
+  },
+)
