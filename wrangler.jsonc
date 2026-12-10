@@ -11,5 +11,8 @@
     "not_found_handling": "single-page-application",
     // Pages, /sitemap.xml and /k7/* run the Worker first; built files and venue images skip it
     "run_worker_first": ["/*", "!/assets/*", "!/venues/*"]
-  }
+  },
+  // PR builds run `npx wrangler preview`, which needs this block. Nothing to add: the Worker has no bindings.
+  // https://developers.cloudflare.com/workers/previews/configuration/
+  "previews": {}
 }
