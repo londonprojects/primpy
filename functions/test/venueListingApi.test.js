@@ -198,11 +198,15 @@ test('buildListingPatch creates Primpy-compatible venue doc and never blanks fie
     openingHours: { monday: '10:00-18:00', tuesday: '10:00-18:00' },
     treatments: [{ name: 'Haircut', duration: 45, price: 40 }],
     source: 'outreach-reply',
+    spotSlotsCompanyId: 'cLBawK7OHAOMzM3L1O91NJ4gkMU2',
+    spotSlotsTourId: 'tour_123',
   }).value
 
   const created = buildListingPatch(v1, null, now1)
   assert.equal(created.action, 'created')
   assert.equal(created.patch.role, 'barber')
+  assert.equal(created.patch.spotSlotsCompanyId, 'cLBawK7OHAOMzM3L1O91NJ4gkMU2')
+  assert.equal(created.patch.spotSlotsTourId, 'tour_123')
   assert.equal(created.patch.shopName, 'The Glow Bar')
   assert.equal(created.patch.displayName, 'The Glow Bar')
   assert.equal(created.patch.contactEmail, 'hello@glowbar.co.uk')
