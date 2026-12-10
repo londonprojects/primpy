@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import type { Appointment, Venue } from '../types';
 import { fetchVenues } from '../services/venues';
 import { cancelAppointment } from '../services/appointments';
-import { requestRefund } from '../services/payments';
 import { useUserData } from '../context/UserDataContext';
 import { appointmentTreatmentIds, bookUrl } from '../utils/booking';
 import { dayParts, money, msUntil } from '../utils/format';
@@ -32,13 +31,12 @@ export default function CancelModal({ appointment: a, onClose }: { appointment: 
     ? `This is less than 24 hours away, so the ${money(paid)} deposit won’t be refunded.`
     : late
       ? 'Nothing has been paid online, so cancelling is free.'
-      : `It’s more than 24 hours away, so cancelling is free${paid > 0 ? ` and your ${money(paid)} is refunded` : ''}.`;
+      : `It’s more than 24 hours away, so cancelling is free${paid > 0 ? ` and your ${money(paid)} is refunded per the venue’s policy` : ''}.`;
 
   const confirm = async () => {
     setBusy(true);
     setError('');
     try {
-      if (paid > 0 && !late) await requestRefund(a.id);
       await cancelAppointment(a.id);
       patchBooking(a.id, { status: 'cancelled' });
       onClose();

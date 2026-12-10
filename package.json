@@ -11,8 +11,6 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@stripe/react-stripe-js": "^7.0.0",
-    "@stripe/stripe-js": "^10.1.0",
     "firebase": "^11.1.0",
     "maplibre-gl": "^5.24.0",
     "posthog-js": "^1.458.0",
