@@ -66,6 +66,7 @@ function mapTreatments(d: Record<string, unknown>): Treatment[] {
         description: str(o.description) || undefined,
         category: str(o.category) || undefined,
         group: treatmentGroup(o, name),
+        spotSlotsTourId: str(o.spotSlotsTourId) || str(o.spotSlotsTour) || undefined,
       };
     })
     .filter((t): t is Treatment => t !== null);
@@ -136,6 +137,8 @@ function mapVenue(id: string, d: Record<string, unknown>): Venue {
     phone: str(d.phone) || str(d.barberPhone) || undefined,
     deposit: depositFraction(d),
     coordinate: lat != null && lng != null ? { latitude: lat, longitude: lng } : undefined,
+    spotSlotsCompanyId: str(d.spotSlotsCompanyId) || str(d.spotSlotsCompany) || undefined,
+    spotSlotsTourId: str(d.spotSlotsTourId) || str(d.spotSlotsTour) || undefined,
   };
 }
 

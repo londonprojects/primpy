@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useUi } from '../../context/UiContext';
 import { authErrorMessage } from '../../utils/authError';
+import { BUSINESS_SIGNUP } from '../../config/siteContent';
 
 /** Standalone "list your venue" sign-up for business (barber) accounts. */
 export default function BusinessSignupPage() {
@@ -42,10 +43,10 @@ export default function BusinessSignupPage() {
     <div className="wrap w880 page">
       <div style={{ maxWidth: 460, margin: '0 auto' }}>
         <h1 className="display" style={{ fontWeight: 800, fontSize: 'clamp(28px,5vw,40px)', letterSpacing: '-.03em', margin: '0 0 8px' }}>
-          List your venue on Primpy
+          {BUSINESS_SIGNUP.h1}
         </h1>
         <p className="muted" style={{ fontSize: 15, margin: '0 0 24px' }}>
-          Create a business account to manage your treatments and take bookings.
+          {BUSINESS_SIGNUP.intro}
         </p>
 
         <form className="card card-pad-lg" onSubmit={submit}>

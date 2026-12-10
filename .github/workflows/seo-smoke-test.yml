@@ -1,0 +1,50 @@
+name: SEO smoke test
+
+# Builds the site, serves it with `wrangler dev` and crawls the raw HTML the
+# way Ahrefs Site Audit does (no JavaScript). Fails on orphan pages, broken
+# internal links, sitemap and robots.txt problems, and missing title, meta
+# description, H1 or canonical tags. Lengths and duplicates are warnings,
+# shown on the PR as annotations. Rules and options: scripts/seo-smoke-test.mjs
+# Allow a deliberate exception with e.g. --allow orphan=^/landing-page$
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seo-smoke-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seo-smoke-test:
+    name: SEO smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - name: Serve the build with wrangler dev
+        run: npx --yes wrangler@4 dev --port 8787 --ip 127.0.0.1 > "$RUNNER_TEMP/wrangler-dev.log" 2>&1 &
+        env:
+          WRANGLER_SEND_METRICS: "false"
+
+      - name: Crawl it like Ahrefs
+        run: node scripts/seo-smoke-test.mjs --base http://127.0.0.1:8787 --wait 120
+
+      - name: Show the wrangler dev log
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/wrangler-dev.log"

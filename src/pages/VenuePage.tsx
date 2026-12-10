@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVenue } from '../hooks/useVenues';
 import { fetchVenueReviews } from '../services/stubs';
+import { DEFAULT_SPOTSLOTS_COMPANY_ID, loadSpotSlots, openSpotSlotsBooking } from '../services/spotSlots';
 import { useUserData } from '../context/UserDataContext';
 import type { Review, Treatment, Venue } from '../types';
 import { ExampleBadge, ratingText } from '../components/VenueCards';
@@ -31,6 +32,24 @@ export default function VenuePage() {
   const { isSaved, toggleSaved } = useUserData();
   const [tab, setTab] = useState<Tab>('treat');
   const [galOpen, setGalOpen] = useState(false);
+  const [spotBooked, setSpotBooked] = useState(false);
+
+  const spotCompany = venue && !venue.example ? venue.spotSlotsCompanyId || DEFAULT_SPOTSLOTS_COMPANY_ID : '';
+
+  useEffect(() => {
+    if (!spotCompany) return;
+    loadSpotSlots();
+    const onBooked = () => {
+      setSpotBooked(true);
+      setSp((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('t');
+        return next;
+      }, { replace: true });
+    };
+    document.addEventListener('spot:booked', onBooked);
+    return () => document.removeEventListener('spot:booked', onBooked);
+  }, [spotCompany, setSp]);
 
   // Selection lives in the URL (?t=a,b) so Back from booking keeps it.
   const sel = (sp.get('t') ?? '').split(',').filter(Boolean);
@@ -62,6 +81,17 @@ export default function VenuePage() {
   const dur = items.reduce((a, t) => a + t.duration, 0);
   const saved = isSaved(venue.id);
   const closedToday = isClosed(todayISO());
+  const spotTour = (items.length === 1 ? items[0].spotSlotsTourId : undefined) || venue.spotSlotsTourId;
+
+  const openBook = () => {
+    if (venue.example) return;
+    if (spotCompany) {
+      setSpotBooked(false);
+      void openSpotSlotsBooking(spotCompany, spotTour);
+    } else {
+      navigate(bookUrl(venue.id, { t: sel }));
+    }
+  };
 
   return (
     <>
@@ -103,20 +133,35 @@ export default function VenuePage() {
       </div>
 
       <div className="sticky-sub" style={{ marginTop: 16 }}>
-        <div className="wrap hscroll" style={{ paddingTop: 10, paddingBottom: 10, gap: 6 }}>
-          {TABS.map(([tid, label]) => (
-            <button
-              key={tid}
-              onClick={() => setTab(tid)}
-              style={{ flex: '0 0 auto', border: 0, borderRadius: 999, padding: '0 18px', height: 42, fontSize: 15, fontWeight: 600, background: tab === tid ? 'var(--ink)' : 'transparent', color: tab === tid ? '#fff' : 'var(--ink)' }}
-            >
-              {label}
+        <div className="wrap" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div className="hscroll" style={{ paddingTop: 10, paddingBottom: 10, gap: 6, flex: 1 }}>
+            {TABS.map(([tid, label]) => (
+              <button
+                key={tid}
+                onClick={() => setTab(tid)}
+                style={{ flex: '0 0 auto', border: 0, borderRadius: 999, padding: '0 18px', height: 42, fontSize: 15, fontWeight: 600, background: tab === tid ? 'var(--ink)' : 'transparent', color: tab === tid ? '#fff' : 'var(--ink)' }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {spotCompany && (
+            <button className="btn btn-teal btn-sm h44 btn-bold" style={{ flex: '0 0 auto', padding: '0 20px' }} onClick={openBook}>
+              Book now
             </button>
-          ))}
+          )}
         </div>
       </div>
 
       <div className="wrap" style={{ paddingTop: 28, paddingBottom: 64 }}>
+        {spotBooked && (
+          <div className="banner-teal" style={{ marginBottom: 20, padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <span><strong>Booking confirmed!</strong> Check your email for your booking confirmation and receipt.</span>
+            <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => setSpotBooked(false)}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {tab === 'treat' && <Treatments venue={venue} sel={sel} onToggle={toggle} />}
         {tab === 'reviews' && <Reviews venue={venue} />}
         {tab === 'about' && <About venue={venue} />}
@@ -139,9 +184,9 @@ export default function VenuePage() {
           maxWidth={880}
           title={`${items.length} treatment${items.length === 1 ? '' : 's'} · ${money(total)}`}
           sub={`${fmtDur(dur)} · ${venue.name}`}
-          cta={venue.example ? 'Example venue — not bookable' : 'Choose time'}
+          cta={venue.example ? 'Example venue — not bookable' : spotCompany ? 'Book now' : 'Choose time'}
           disabled={venue.example}
-          onCta={() => !venue.example && navigate(bookUrl(venue.id, { t: sel }))}
+          onCta={openBook}
         />
       )}
       {galOpen && <Gallery title={venue.name} photos={venue.photos} onClose={() => setGalOpen(false)} />}

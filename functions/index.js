@@ -11,16 +11,33 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getAuth } from 'firebase-admin/auth'
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore'
-import { onCall, HttpsError } from 'firebase-functions/v2/https'
+import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https'
 import { defineSecret } from 'firebase-functions/params'
 import { bookingEmails, changeKind, alertKey } from './emails.js'
 import { sendEmail } from './send.js'
 import { busyRanges, parseBusyRequest } from './availability.js'
 import { BookingError, checkSlot, clashes, lockId, paymentFields, resolveTreatments } from './booking.js'
+import {
+  MAX_BODY_BYTES,
+  bodyExceedsLimit,
+  buildListingPatch,
+  evaluateRateLimit,
+  isJsonContentType,
+  validateListingInput,
+  verifyApiKey,
+} from './venueListingApi.js'
+import {
+  mapSpotSlotsBookingToAppointment,
+  parseWebhookEvent,
+  spotSlotsAppointmentId,
+  verifySpotSignature,
+} from './spotSlotsWebhook.js'
 
 initializeApp()
 const db = getFirestore()
 const RESEND_API_KEY = defineSecret('PRIMPY_RESEND_API_KEY')
+const LISTING_API_KEY = defineSecret('PRIMPY_LISTING_API_KEY')
+const SPOTSLOTS_WEBHOOK_SECRET = defineSecret('PRIMPY_SPOTSLOTS_WEBHOOK_SECRET')
 const EMAIL_FROM = process.env.PRIMPY_EMAIL_FROM || 'Primpy <bookings@primpy.app>'
 const SITE_URL = process.env.PRIMPY_SITE_URL || 'https://primpy.app'
 const opts = { document: 'appointments/{apptId}', region: 'europe-west2', secrets: [RESEND_API_KEY] }
@@ -187,3 +204,217 @@ export const primpy_rescheduleBooking = onCall({ region: 'europe-west2' }, async
     throw asHttps(e)
   }
 })
+
+/* ---------- Server-to-server venue listing upsert API ---------- */
+
+const RATE_LIMIT_DOC = 'apiRateLimits/primpy_upsertVenueListing'
+const LISTING_LOG_COLLECTION = 'primpyListingApiLog'
+
+/** Find an existing venue doc by normalised name+postcode key first, then by website domain. */
+async function findMatch(input) {
+  if (input.nameKey) {
+    const byName = await db.collection('users').where('nameKey', '==', input.nameKey).limit(1).get()
+    if (!byName.empty) {
+      const snap = byName.docs[0]
+      return { id: snap.id, ref: snap.ref, data: snap.data(), matchedBy: 'nameKey' }
+    }
+  }
+  if (input.websiteDomain) {
+    const byDomain = await db.collection('users').where('websiteDomain', '==', input.websiteDomain).limit(1).get()
+    if (!byDomain.empty) {
+      const snap = byDomain.docs[0]
+      return { id: snap.id, ref: snap.ref, data: snap.data(), matchedBy: 'websiteDomain' }
+    }
+  }
+  return null
+}
+
+/** Enforce 60 calls/hour in a Firestore transaction via apiRateLimits/primpy_upsertVenueListing. */
+async function checkListingRateLimit() {
+  const ref = db.doc(RATE_LIMIT_DOC)
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    const result = evaluateRateLimit(snap.exists ? snap.data() : null, Date.now())
+    if (result.allowed) {
+      tx.set(ref, result.nextState)
+    }
+    return result
+  })
+}
+
+/**
+ * Server-to-server HTTPS endpoint for ops agents to create, update or unlist a
+ * Primpy venue listing in `users` (role: 'barber'). Never sends email or
+ * notifications to the venue.
+ *
+ * Secret: PRIMPY_LISTING_API_KEY
+ *   firebase functions:secrets:set PRIMPY_LISTING_API_KEY --project currentlyremote-snip
+ *
+ * TODO(auth): v1 intentionally does NOT create a Firebase Auth user — booking
+ * alerts already fall back to the venue doc's `contactEmail` (see `userInfo()`
+ * above). A later version should offer the venue a login so it can manage its
+ * own listing.
+ */
+export const primpy_upsertVenueListing = onRequest(
+  { region: 'europe-west2', secrets: [LISTING_API_KEY] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST')
+      res.status(405).json({ error: 'Method not allowed. Use POST.' })
+      return
+    }
+
+    if (!verifyApiKey(req.get('x-api-key'), LISTING_API_KEY.value())) {
+      res.status(401).json({ error: 'Unauthorized.' })
+      return
+    }
+
+    if (bodyExceedsLimit(req, MAX_BODY_BYTES)) {
+      res.status(413).json({ error: 'Request body exceeds 10 KB limit.' })
+      return
+    }
+
+    if (!isJsonContentType(req.get('content-type'))) {
+      res.status(415).json({ error: 'Content-Type must be application/json.' })
+      return
+    }
+
+    const rate = await checkListingRateLimit()
+    if (!rate.allowed) {
+      res.set('Retry-After', String(rate.retryAfterSec))
+      res.status(429).json({ error: 'Rate limit exceeded. Try again later.' })
+      return
+    }
+
+    const validated = validateListingInput(req.body)
+    if (!validated.ok) {
+      res.status(400).json({ error: 'Validation failed.', errors: validated.errors })
+      return
+    }
+    const input = validated.value
+
+    const match = await findMatch(input)
+    if (input.status === 'unlisted' && !match) {
+      res.status(404).json({ error: 'Venue listing not found.' })
+      return
+    }
+
+    const { patch, changedFields, action } = buildListingPatch(input, match ? match.data : null)
+    let venueId
+    let created = false
+    if (match) {
+      venueId = match.id
+      await match.ref.set(patch, { merge: true })
+    } else {
+      const ref = db.collection('users').doc()
+      venueId = ref.id
+      created = true
+      await ref.set(patch)
+    }
+
+    const matchedBy = match ? match.matchedBy : null
+    await db.collection(LISTING_LOG_COLLECTION).add({
+      timestamp: FieldValue.serverTimestamp(),
+      venueId,
+      action,
+      matchedBy,
+      source: input.source || null,
+      changedFields,
+    })
+
+    const baseUrl = SITE_URL.replace(/\/+$/, '')
+    res.status(created ? 201 : 200).json({
+      id: venueId,
+      created,
+      matchedBy,
+      url: `${baseUrl}/venue/${venueId}`,
+    })
+  },
+)
+
+/* ---------- Spot Slots webhook → Firestore appointments mirror ---------- */
+
+const SPOTSLOTS_EVENTS_COLLECTION = 'primpySpotSlotsWebhookEvents'
+
+/**
+ * Receives Spot Slots webhooks (`booking.created`, `booking.updated`, `booking.cancelled`),
+ * verifies `Spot-Signature` (HMAC-SHA256), deduplicates by event id, and upserts the
+ * booking into `appointments/spotslots_<bookingId>` so customers see it in `/appointments`.
+ *
+ * Secret: PRIMPY_SPOTSLOTS_WEBHOOK_SECRET
+ *   firebase functions:secrets:set PRIMPY_SPOTSLOTS_WEBHOOK_SECRET --project currentlyremote-snip
+ */
+export const primpy_spotSlotsWebhook = onRequest(
+  { region: 'europe-west2', secrets: [SPOTSLOTS_WEBHOOK_SECRET] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST')
+      res.status(405).json({ error: 'Method not allowed. Use POST.' })
+      return
+    }
+
+    const rawBody = req.rawBody ?? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}))
+    if (!verifySpotSignature(req.get('spot-signature'), rawBody, SPOTSLOTS_WEBHOOK_SECRET.value())) {
+      res.status(401).json({ error: 'Invalid Spot-Signature.' })
+      return
+    }
+
+    const parsed = parseWebhookEvent(req.body)
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error })
+      return
+    }
+    if (parsed.ignored) {
+      res.status(200).json({ ok: true, ignored: true, type: parsed.event.type })
+      return
+    }
+    const event = parsed.event
+
+    // Claim event id in a transaction so Spot Slots retries are idempotent no-ops.
+    const eventRef = db.collection(SPOTSLOTS_EVENTS_COLLECTION).doc(event.id.replace(/\//g, '_'))
+    const claimed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(eventRef)
+      if (snap.exists) return false
+      tx.create(eventRef, {
+        type: event.type,
+        bookingId: event.bookingId,
+        receivedAt: FieldValue.serverTimestamp(),
+      })
+      return true
+    })
+    if (!claimed) {
+      res.status(200).json({ ok: true, duplicate: true })
+      return
+    }
+
+    // Resolve Primpy venue by spotSlotsCompanyId (if present on booking/metadata) and customer by email.
+    const companyId = event.booking?.companyId || event.booking?.metadata?.spotSlotsCompanyId || null
+    let venueId = 'spotslots'
+    let venueName = ''
+    if (typeof companyId === 'string' && companyId.trim()) {
+      const vSnap = await db.collection('users').where('spotSlotsCompanyId', '==', companyId.trim()).limit(1).get()
+      if (!vSnap.empty) {
+        venueId = vSnap.docs[0].id
+        const vd = vSnap.docs[0].data()
+        venueName = String(vd.shopName || vd.displayName || '').trim()
+      }
+    }
+
+    let customerId = null
+    const custEmail = typeof event.booking?.customer?.email === 'string' ? event.booking.customer.email.trim() : ''
+    if (custEmail) {
+      try {
+        const authUser = await getAuth().getUserByEmail(custEmail)
+        if (authUser && !authUser.disabled) customerId = authUser.uid
+      } catch {
+        // Customer hasn't signed up on Primpy yet; booking is still stored with customerEmail.
+      }
+    }
+
+    const apptId = spotSlotsAppointmentId(event.bookingId)
+    const apptData = mapSpotSlotsBookingToAppointment(event, { venueId, venueName, customerId })
+    await db.collection('appointments').doc(apptId).set(apptData, { merge: true })
+
+    res.status(200).json({ ok: true, appointmentId: apptId, status: apptData.status })
+  },
+)

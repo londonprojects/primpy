@@ -28,6 +28,8 @@ export interface Treatment {
   category?: string;
   /** Heading the treatment is grouped under on the venue page. */
   group: string;
+  /** Optional Spot Slots experience/tour id for opening this treatment directly. */
+  spotSlotsTourId?: string;
 }
 
 /** A bookable venue — salon, spa, nail bar, barbershop, clinic, etc. */
@@ -52,6 +54,10 @@ export interface Venue {
   /** Fraction of the total taken as a deposit (0.2 = 20%). Absent = no deposit. */
   deposit?: number;
   coordinate?: { latitude: number; longitude: number };
+  /** Spot Slots company id for embedded booking & Stripe checkout. */
+  spotSlotsCompanyId?: string;
+  /** Optional default Spot Slots experience/tour id for this venue. */
+  spotSlotsTourId?: string;
   /** Built-in fictional example (shown only when there are no real venues); not bookable. */
   example?: boolean;
 }

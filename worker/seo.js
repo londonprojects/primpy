@@ -1,0 +1,132 @@
+/**
+ * SEO for pages (runs before static assets, see wrangler.jsonc run_worker_first).
+ * - 301s http:// (and www.) to https://primpy.app, so only one version of each page exists
+ * - every HTML page gets a self-referencing https canonical (no query string, no trailing slash)
+ * - the public pages in PAGE_SEO (src/config/siteContent.ts) also get their own <title> and meta
+ *   description, and their H1, intro and links inside #root, so crawlers that don't run JavaScript
+ *   (Ahrefs, AI crawlers) see real content and links. React's createRoot replaces that markup on load.
+ * - generates /sitemap.xml from PAGE_SEO
+ */
+import { ORIGIN, SITE_NAME, PAGE_SEO, INDEXABLE_PATHS, HOME_HERO, BUSINESS_SIGNUP } from '../src/config/siteContent.ts';
+import { categories } from '../src/config/categories.ts';
+
+const CANONICAL_HOST = new URL(ORIGIN).hostname;
+const OUR_HOSTS = new Set([CANONICAL_HOST, `www.${CANONICAL_HOST}`]);
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** "/c/hair/" -> "/c/hair"; "/" stays "/". */
+export const normalizePath = (p) => (p.length > 1 ? p.replace(/\/+$/, '') || '/' : p);
+
+/** The https://primpy.app URL to send this request to, or null if it's already there (or not one of our hosts). */
+export function redirectTarget(request) {
+  const url = new URL(request.url);
+  if (!OUR_HOSTS.has(url.hostname)) return null; // workers.dev, previews, localhost
+  if (url.protocol === 'https:' && url.hostname === CANONICAL_HOST) return null;
+  if (request.method !== 'GET' && request.method !== 'HEAD') return null;
+  url.protocol = 'https:';
+  url.hostname = CANONICAL_HOST;
+  url.port = '';
+  return url.toString();
+}
+
+// ---------- Server-rendered shell (replaced by React on load) ----------
+const SHELL_CSS = `<style>
+.ssr{max-width:1100px;margin:0 auto;padding:24px;line-height:1.55}
+.ssr header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}
+.ssr header>a{font-size:28px;font-weight:800;margin-right:auto}
+.ssr nav{display:flex;flex-wrap:wrap;gap:6px 16px}
+.ssr h1{font-size:clamp(36px,6vw,64px);line-height:1;margin:48px 0 16px}
+.ssr h2{font-size:22px;margin:32px 0 8px}
+.ssr ul{padding-left:20px}
+.ssr footer{margin-top:48px;padding-top:16px;border-top:1px solid #e5e5e5;font-size:15px}
+</style>`;
+
+const link = (path, label) => `<a href="${esc(path)}">${esc(label)}</a>`;
+
+const categoryList = (skip) =>
+  `<ul>${categories
+    .filter((c) => `/c/${c.id}` !== skip)
+    .map((c) => `<li>${link(`/c/${c.id}`, c.name)}: ${esc(c.blurb)}</li>`)
+    .join('')}</ul>`;
+
+function mainBody(path) {
+  if (path === '/') {
+    return `<h2>Browse by treatment</h2>${categoryList()}`
+      + `<h2>${esc(BUSINESS_SIGNUP.h1)}</h2><p>${esc(BUSINESS_SIGNUP.intro)} ${link('/business/signup', 'For business')}</p>`;
+  }
+  const cat = categories.find((c) => `/c/${c.id}` === path);
+  if (cat) {
+    return `<p>Find ${esc(cat.name.toLowerCase())} venues in London, see real availability and book in two taps.</p>`
+      + `<h2>More treatments</h2>${categoryList(path)}`;
+  }
+  if (path === '/business/signup') {
+    return `<p>${esc(HOME_HERO.intro)}</p><h2>Treatments on ${SITE_NAME}</h2>${categoryList()}`;
+  }
+  return '';
+}
+
+export function shellHtml(path, seo) {
+  const nav = categories.map((c) => link(`/c/${c.id}`, c.name)).join('') + link('/business/signup', 'For business');
+  return `${SHELL_CSS}<div class="ssr">
+<header>${link('/', SITE_NAME)}<nav aria-label="Main">${nav}</nav></header>
+<main><h1>${esc(seo.h1)}</h1><p>${esc(seo.intro)}</p>${mainBody(path)}</main>
+<footer><p>${link('/', SITE_NAME)}: ${esc(HOME_HERO.intro)}</p></footer>
+</div>`;
+}
+
+export function sitemapXml() {
+  const items = INDEXABLE_PATHS.map((p) => `  <url><loc>${ORIGIN}${p}</loc></url>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items}\n</urlset>\n`;
+}
+
+// ---------- HTMLRewriter handlers ----------
+class AttrSetter {
+  constructor(attr, value) { this.attr = attr; this.value = value; }
+  element(el) { el.setAttribute(this.attr, this.value); }
+}
+class Remover { element(el) { el.remove(); } }
+class TextSetter {
+  constructor(value) { this.value = value; }
+  element(el) { el.setInnerContent(this.value); }
+}
+class HeadAppender {
+  constructor(html) { this.html = html; }
+  element(el) { el.append(this.html, { html: true }); }
+}
+class InnerHtml {
+  constructor(html) { this.html = html; }
+  element(el) { el.setInnerContent(this.html, { html: true }); }
+}
+
+/** Pages and the sitemap. Everything else (assets, robots.txt, the SPA fallback for app routes) comes from ASSETS. */
+export async function seoFetch(request, env) {
+  const target = redirectTarget(request);
+  if (target) return Response.redirect(target, 301);
+
+  const url = new URL(request.url);
+  if (url.pathname === '/sitemap.xml') {
+    return new Response(request.method === 'HEAD' ? null : sitemapXml(), {
+      headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+    });
+  }
+
+  const res = await env.ASSETS.fetch(request);
+  if (!(res.headers.get('content-type') || '').includes('text/html')) return res;
+
+  const path = normalizePath(url.pathname);
+  const seo = PAGE_SEO[path];
+  let rw = new HTMLRewriter().on('link[rel="canonical"]', new Remover());
+  if (seo) {
+    rw = rw
+      .on('title', new TextSetter(seo.title))
+      .on('meta[name="description"]', new AttrSetter('content', seo.description))
+      .on('div#root', new InnerHtml(shellHtml(path, seo)));
+  }
+  rw = rw.on('head', new HeadAppender(`<link rel="canonical" href="${esc(ORIGIN + path)}" />`));
+  const out = rw.transform(res);
+  // The same index.html becomes different pages here, so don't let its ETag answer for them.
+  const headers = new Headers(out.headers);
+  headers.delete('etag');
+  return new Response(out.body, { status: out.status, statusText: out.statusText, headers });
+}
