@@ -39,18 +39,38 @@ export class SpotSlotsApiError extends Error {
   }
 }
 
-/** Stable, deterministic externalRef for idempotent Spot Slots experience upserts. */
+/** Spot Slots accepts externalRef values of 1-60 letters, digits, ".", "_" or "-". */
+export const EXTERNAL_REF_RE = /^[A-Za-z0-9._-]{1,60}$/
+
+/**
+ * Stable, deterministic externalRef for idempotent Spot Slots experience upserts:
+ * `primpy-<businessId>-<serviceId>`. A Firebase uid (28) plus a Treatments-page
+ * id (`svc-<13-digit ms>`, 17) gives 53 characters, inside Spot Slots' 60.
+ * Throws a SpotSlotsApiError if the ref can't fit, so the sync reports it.
+ */
 export function serviceExternalRef(businessId, serviceId) {
   const biz = String(businessId ?? '').trim()
   const svc = String(serviceId ?? '').trim()
   if (!biz || !svc) throw new Error('businessId and serviceId are required for externalRef')
-  return `primpy-biz-${biz}-svc-${svc}`
+  const ref = `primpy-${biz}-${svc}`
+  if (biz.includes('-') || !EXTERNAL_REF_RE.test(ref)) {
+    throw new SpotSlotsApiError(
+      `Can't build a Spot Slots reference for service "${svc}": it must be at most 60 letters, digits, ".", "_" or "-" (got ${ref.length}).`,
+      { status: 400, code: 'INVALID_EXTERNAL_REF' },
+    )
+  }
+  return ref
 }
 
-/** Parse `primpy-biz-<businessId>-svc-<serviceId>` back into { businessId, serviceId } or null. */
+/**
+ * Parse an externalRef back into { businessId, serviceId } or null. Reads the
+ * current `primpy-<businessId>-<serviceId>` form and the original
+ * `primpy-biz-<businessId>-svc-<serviceId>` form.
+ */
 export function parseExternalRef(externalRef) {
   if (typeof externalRef !== 'string') return null
-  const m = externalRef.trim().match(/^primpy-biz-(.+?)-svc-(.+)$/)
+  const ref = externalRef.trim()
+  const m = ref.match(/^primpy-biz-(.+?)-svc-(.+)$/) || ref.match(/^primpy-([^-]+)-(.+)$/)
   if (!m) return null
   return { businessId: m[1], serviceId: m[2] }
 }
