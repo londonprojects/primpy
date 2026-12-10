@@ -11,8 +11,6 @@ interface ImportMetaEnv {
   readonly VITE_API_BASE_URL: string;
   /** Default Spot Slots company id for embedded booking & Stripe checkout. */
   readonly VITE_SPOTSLOTS_COMPANY_ID?: string;
-  /** Stripe publishable key (pk_test_… / pk_live_…). Card payments are off without it. */
-  readonly VITE_STRIPE_PUBLISHABLE_KEY?: string;
 }
 
 interface ImportMeta {
