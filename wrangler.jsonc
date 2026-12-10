@@ -10,5 +10,8 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/k7/*"]
-  }
+  },
+  // PR builds run `npx wrangler preview`, which needs this block. Nothing to add: the Worker has no bindings.
+  // https://developers.cloudflare.com/workers/previews/configuration/
+  "previews": {}
 }
