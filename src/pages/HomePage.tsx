@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { categories } from '../config/categories';
+import { HOME_HERO } from '../config/siteContent';
 import { useVenues } from '../hooks/useVenues';
 import { SlotCard, TopCard } from '../components/VenueCards';
 import { CardSkeleton, ErrorCard } from '../components/ui';
@@ -41,10 +42,10 @@ export default function HomePage() {
         <div style={{ background: 'var(--teal)', borderRadius: 32, padding: 'clamp(28px,6vw,72px)', color: '#fff', display: 'flex', flexDirection: 'column', gap: 28, position: 'relative', overflow: 'hidden' }}>
           <div className="circle-deco" style={{ right: -80, top: -80, width: 320, height: 320, opacity: 0.9 }} />
           <h1 className="h-hero" style={{ position: 'relative', maxWidth: 760 }}>
-            Glow up, on your schedule.
+            {HOME_HERO.h1}
           </h1>
           <p style={{ position: 'relative', margin: 0, fontSize: 19, maxWidth: 520, lineHeight: 1.45, color: 'var(--teal-soft)' }}>
-            Hair, nails, massage, facials and spa. See real availability and book in two taps.
+            {HOME_HERO.intro}
           </p>
           <form onSubmit={search} style={{ position: 'relative', background: '#fff', borderRadius: 20, padding: 8, display: 'flex', flexWrap: 'wrap', gap: 8, maxWidth: 820 }}>
             <input className="input h56" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', border: 0, borderRadius: 14, padding: '0 18px' }} />
