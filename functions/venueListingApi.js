@@ -248,6 +248,8 @@ export function validateListingInput(raw) {
   out.region = optStr('region', 'Region', 100)
   out.area = optStr('area', 'Area', 100)
   out.source = optStr('source', 'Source', 100)
+  out.spotSlotsCompanyId = optStr('spotSlotsCompanyId', 'Spot Slots company ID', 120)
+  out.spotSlotsTourId = optStr('spotSlotsTourId', 'Spot Slots tour ID', 120)
 
   // website
   if (raw.website !== undefined && raw.website !== null && raw.website !== '') {
@@ -496,6 +498,8 @@ export function buildListingPatch(input, existing = null, nowIso = new Date().to
   setIfNonEmpty('nameKey', input.nameKey)
   setIfNonEmpty('websiteDomain', input.websiteDomain)
   setIfNonEmpty('listingSource', input.source)
+  setIfNonEmpty('spotSlotsCompanyId', input.spotSlotsCompanyId)
+  setIfNonEmpty('spotSlotsTourId', input.spotSlotsTourId)
 
   if (input.depositPercent !== undefined) {
     candidate.depositPercent = input.depositPercent

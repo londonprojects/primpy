@@ -26,11 +26,18 @@ import {
   validateListingInput,
   verifyApiKey,
 } from './venueListingApi.js'
+import {
+  mapSpotSlotsBookingToAppointment,
+  parseWebhookEvent,
+  spotSlotsAppointmentId,
+  verifySpotSignature,
+} from './spotSlotsWebhook.js'
 
 initializeApp()
 const db = getFirestore()
 const RESEND_API_KEY = defineSecret('PRIMPY_RESEND_API_KEY')
 const LISTING_API_KEY = defineSecret('PRIMPY_LISTING_API_KEY')
+const SPOTSLOTS_WEBHOOK_SECRET = defineSecret('PRIMPY_SPOTSLOTS_WEBHOOK_SECRET')
 const EMAIL_FROM = process.env.PRIMPY_EMAIL_FROM || 'Primpy <bookings@primpy.app>'
 const SITE_URL = process.env.PRIMPY_SITE_URL || 'https://primpy.app'
 const opts = { document: 'appointments/{apptId}', region: 'europe-west2', secrets: [RESEND_API_KEY] }
@@ -322,5 +329,92 @@ export const primpy_upsertVenueListing = onRequest(
       matchedBy,
       url: `${baseUrl}/venue/${venueId}`,
     })
+  },
+)
+
+/* ---------- Spot Slots webhook → Firestore appointments mirror ---------- */
+
+const SPOTSLOTS_EVENTS_COLLECTION = 'primpySpotSlotsWebhookEvents'
+
+/**
+ * Receives Spot Slots webhooks (`booking.created`, `booking.updated`, `booking.cancelled`),
+ * verifies `Spot-Signature` (HMAC-SHA256), deduplicates by event id, and upserts the
+ * booking into `appointments/spotslots_<bookingId>` so customers see it in `/appointments`.
+ *
+ * Secret: PRIMPY_SPOTSLOTS_WEBHOOK_SECRET
+ *   firebase functions:secrets:set PRIMPY_SPOTSLOTS_WEBHOOK_SECRET --project currentlyremote-snip
+ */
+export const primpy_spotSlotsWebhook = onRequest(
+  { region: 'europe-west2', secrets: [SPOTSLOTS_WEBHOOK_SECRET] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST')
+      res.status(405).json({ error: 'Method not allowed. Use POST.' })
+      return
+    }
+
+    const rawBody = req.rawBody ?? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}))
+    if (!verifySpotSignature(req.get('spot-signature'), rawBody, SPOTSLOTS_WEBHOOK_SECRET.value())) {
+      res.status(401).json({ error: 'Invalid Spot-Signature.' })
+      return
+    }
+
+    const parsed = parseWebhookEvent(req.body)
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error })
+      return
+    }
+    if (parsed.ignored) {
+      res.status(200).json({ ok: true, ignored: true, type: parsed.event.type })
+      return
+    }
+    const event = parsed.event
+
+    // Claim event id in a transaction so Spot Slots retries are idempotent no-ops.
+    const eventRef = db.collection(SPOTSLOTS_EVENTS_COLLECTION).doc(event.id.replace(/\//g, '_'))
+    const claimed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(eventRef)
+      if (snap.exists) return false
+      tx.create(eventRef, {
+        type: event.type,
+        bookingId: event.bookingId,
+        receivedAt: FieldValue.serverTimestamp(),
+      })
+      return true
+    })
+    if (!claimed) {
+      res.status(200).json({ ok: true, duplicate: true })
+      return
+    }
+
+    // Resolve Primpy venue by spotSlotsCompanyId (if present on booking/metadata) and customer by email.
+    const companyId = event.booking?.companyId || event.booking?.metadata?.spotSlotsCompanyId || null
+    let venueId = 'spotslots'
+    let venueName = ''
+    if (typeof companyId === 'string' && companyId.trim()) {
+      const vSnap = await db.collection('users').where('spotSlotsCompanyId', '==', companyId.trim()).limit(1).get()
+      if (!vSnap.empty) {
+        venueId = vSnap.docs[0].id
+        const vd = vSnap.docs[0].data()
+        venueName = String(vd.shopName || vd.displayName || '').trim()
+      }
+    }
+
+    let customerId = null
+    const custEmail = typeof event.booking?.customer?.email === 'string' ? event.booking.customer.email.trim() : ''
+    if (custEmail) {
+      try {
+        const authUser = await getAuth().getUserByEmail(custEmail)
+        if (authUser && !authUser.disabled) customerId = authUser.uid
+      } catch {
+        // Customer hasn't signed up on Primpy yet; booking is still stored with customerEmail.
+      }
+    }
+
+    const apptId = spotSlotsAppointmentId(event.bookingId)
+    const apptData = mapSpotSlotsBookingToAppointment(event, { venueId, venueName, customerId })
+    await db.collection('appointments').doc(apptId).set(apptData, { merge: true })
+
+    res.status(200).json({ ok: true, appointmentId: apptId, status: apptData.status })
   },
 )
