@@ -27,8 +27,14 @@ import {
   verifyApiKey,
 } from './venueListingApi.js'
 import {
+  SpotSlotsApiError,
+  syncServiceToSpotSlots,
+} from './spotSlotsSync.js'
+import {
+  applyWebhookEventIdempotent,
   mapSpotSlotsBookingToAppointment,
   parseWebhookEvent,
+  resolveBookingTargetFromPayload,
   spotSlotsAppointmentId,
   verifySpotSignature,
 } from './spotSlotsWebhook.js'
@@ -37,7 +43,8 @@ initializeApp()
 const db = getFirestore()
 const RESEND_API_KEY = defineSecret('PRIMPY_RESEND_API_KEY')
 const LISTING_API_KEY = defineSecret('PRIMPY_LISTING_API_KEY')
-const SPOTSLOTS_WEBHOOK_SECRET = defineSecret('PRIMPY_SPOTSLOTS_WEBHOOK_SECRET')
+const SPOTSLOTS_API_KEY = defineSecret('SPOTSLOTS_API_KEY')
+const SPOTSLOTS_WEBHOOK_SECRET = defineSecret('SPOTSLOTS_WEBHOOK_SECRET')
 const EMAIL_FROM = process.env.PRIMPY_EMAIL_FROM || 'Primpy <bookings@primpy.app>'
 const SITE_URL = process.env.PRIMPY_SITE_URL || 'https://primpy.app'
 const opts = { document: 'appointments/{apptId}', region: 'europe-west2', secrets: [RESEND_API_KEY] }
@@ -332,17 +339,114 @@ export const primpy_upsertVenueListing = onRequest(
   },
 )
 
-/* ---------- Spot Slots webhook → Firestore appointments mirror ---------- */
+/* ---------- Spot Slots Model A: Service Sync + Signed Webhook & Payout Ledger ---------- */
 
-const SPOTSLOTS_EVENTS_COLLECTION = 'primpySpotSlotsWebhookEvents'
+const SPOT_BOOKINGS_COLLECTION = 'spotBookings'
+const SPOT_WEBHOOK_EVENTS_COLLECTION = 'spotWebhookEvents'
+const SPOT_EXPERIENCE_MAP_COLLECTION = 'spotExperienceMap'
 
 /**
- * Receives Spot Slots webhooks (`booking.created`, `booking.updated`, `booking.cancelled`),
- * verifies `Spot-Signature` (HMAC-SHA256), deduplicates by event id, and upserts the
- * booking into `appointments/spotslots_<bookingId>` so customers see it in `/appointments`.
+ * Sync one or all bookable services for a venue (`users/{businessId}.barberServices`)
+ * to Spot Slots as Experiences, saving each returned `spotExperienceId` back onto the
+ * service and recording the reverse lookup in `spotExperienceMap/{spotExperienceId}`.
  *
- * Secret: PRIMPY_SPOTSLOTS_WEBHOOK_SECRET
- *   firebase functions:secrets:set PRIMPY_SPOTSLOTS_WEBHOOK_SECRET --project currentlyremote-snip
+ * Secret: SPOTSLOTS_API_KEY
+ *   firebase functions:secrets:set SPOTSLOTS_API_KEY --project currentlyremote-snip
+ */
+export const primpy_syncServiceToSpotSlots = onCall(
+  { region: 'europe-west2', secrets: [SPOTSLOTS_API_KEY] },
+  async (req) => {
+    const uid = signedInCustomer(req)
+    const d = req.data ?? {}
+    const businessId = typeof d.businessId === 'string' && d.businessId.trim() ? d.businessId.trim() : uid
+    if (businessId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid businessId.')
+
+    const callerSnap = await db.doc(`users/${uid}`).get()
+    const callerRole = callerSnap.exists ? callerSnap.get('role') : null
+    if (businessId !== uid && callerRole !== 'admin') {
+      throw new HttpsError('permission-denied', 'You can only sync services for your own venue.')
+    }
+
+    const bizRef = db.doc(`users/${businessId}`)
+    const bizSnap = await bizRef.get()
+    if (!bizSnap.exists) throw new HttpsError('not-found', 'Venue not found.')
+    const biz = bizSnap.data()
+    if (!['barber', 'admin'].includes(biz.role)) {
+      throw new HttpsError('failed-precondition', 'Only venue accounts can sync services.')
+    }
+
+    const services = Array.isArray(biz.barberServices) ? biz.barberServices.map((s) => ({ ...s })) : []
+    const targetIds = Array.isArray(d.serviceIds) && d.serviceIds.length
+      ? new Set(d.serviceIds.map(String))
+      : typeof d.serviceId === 'string' && d.serviceId.trim()
+        ? new Set([d.serviceId.trim()])
+        : null
+
+    const apiKey = SPOTSLOTS_API_KEY.value()
+    const results = []
+    let changed = false
+
+    for (let i = 0; i < services.length; i++) {
+      const svc = services[i]
+      if (!svc || typeof svc !== 'object' || !svc.name) continue
+      const svcId = String(svc.id || `svc-${i}`)
+      if (targetIds && !targetIds.has(svcId)) continue
+
+      try {
+        const synced = await syncServiceToSpotSlots(
+          { id: businessId, ...biz },
+          { ...svc, id: svcId, title: svc.title || svc.name },
+          { apiKey },
+        )
+        services[i] = { ...svc, id: svcId, spotExperienceId: synced.spotExperienceId }
+        changed = true
+        await db.collection(SPOT_EXPERIENCE_MAP_COLLECTION).doc(synced.spotExperienceId).set({
+          businessId,
+          serviceId: svcId,
+          externalRef: synced.externalRef,
+          updatedAt: new Date().toISOString(),
+        })
+        results.push({ serviceId: svcId, ok: true, ...synced })
+      } catch (err) {
+        if (err instanceof SpotSlotsApiError && err.spotExperienceId) {
+          services[i] = { ...svc, id: svcId, spotExperienceId: err.spotExperienceId }
+          changed = true
+          await db.collection(SPOT_EXPERIENCE_MAP_COLLECTION).doc(err.spotExperienceId).set({
+            businessId,
+            serviceId: svcId,
+            externalRef: `primpy-biz-${businessId}-svc-${svcId}`,
+            updatedAt: new Date().toISOString(),
+          })
+        }
+        results.push({
+          serviceId: svcId,
+          ok: false,
+          code: err instanceof SpotSlotsApiError ? err.code : 'SYNC_FAILED',
+          error: err instanceof Error ? err.message : 'Could not sync service to Spot Slots.',
+          spotExperienceId: err instanceof SpotSlotsApiError ? err.spotExperienceId : null,
+        })
+      }
+    }
+
+    if (changed) {
+      await bizRef.set({ barberServices: services, updatedAt: new Date().toISOString() }, { merge: true })
+    }
+
+    return { businessId, results }
+  },
+)
+
+/**
+ * Signed Spot Slots webhook handler (also exposed at `POST /api/webhooks/spotslots` via Worker).
+ *
+ * - Verifies `Spot-Signature` (HMAC-SHA256 of `${t}.${rawBody}`, 5-min window) using `SPOTSLOTS_WEBHOOK_SECRET`.
+ * - Deduplicates by `event.id` in `spotWebhookEvents/{eventId}` inside a Firestore transaction.
+ * - Upserts the authoritative payout ledger in `spotBookings/{spotBookingId}` (credits/reverses
+ *   `businessOwedCents`, flags `voucherSwapped` when `data.booking.voucher` is present on cancellation).
+ * - Mirrors the booking into `appointments/spotslots_<bookingId>` so customers see it in `/appointments`.
+ *
+ * Secret: SPOTSLOTS_WEBHOOK_SECRET
+ *   firebase functions:secrets:set SPOTSLOTS_WEBHOOK_SECRET --project currentlyremote-snip
  */
 export const primpy_spotSlotsWebhook = onRequest(
   { region: 'europe-west2', secrets: [SPOTSLOTS_WEBHOOK_SECRET] },
@@ -370,41 +474,61 @@ export const primpy_spotSlotsWebhook = onRequest(
     }
     const event = parsed.event
 
-    // Claim event id in a transaction so Spot Slots retries are idempotent no-ops.
-    const eventRef = db.collection(SPOTSLOTS_EVENTS_COLLECTION).doc(event.id.replace(/\//g, '_'))
-    const claimed = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(eventRef)
-      if (snap.exists) return false
-      tx.create(eventRef, {
-        type: event.type,
-        bookingId: event.bookingId,
-        receivedAt: FieldValue.serverTimestamp(),
-      })
-      return true
+    // Resolve businessId & serviceId from externalRef or spotExperienceMap/{spotExperienceId}.
+    const fromPayload = resolveBookingTargetFromPayload(event.booking)
+    let businessId = fromPayload.businessId
+    let serviceId = fromPayload.serviceId
+    if ((!businessId || !serviceId) && fromPayload.spotExperienceId) {
+      const mapSnap = await db.collection(SPOT_EXPERIENCE_MAP_COLLECTION).doc(fromPayload.spotExperienceId).get()
+      if (mapSnap.exists) {
+        const md = mapSnap.data()
+        businessId = businessId || md.businessId || null
+        serviceId = serviceId || md.serviceId || null
+      }
+    }
+
+    const envRate = Number(process.env.PRIMPY_PLATFORM_FEE_RATE)
+    const platformFeeRate = Number.isFinite(envRate) && envRate >= 0 && envRate <= 1 ? envRate : undefined
+
+    // Atomic idempotency check + payout ledger update inside one Firestore transaction.
+    const eventRef = db.collection(SPOT_WEBHOOK_EVENTS_COLLECTION).doc(event.id.replace(/\//g, '_'))
+    const bookingRef = db.collection(SPOT_BOOKINGS_COLLECTION).doc(event.bookingId.replace(/\//g, '_'))
+    const txResult = await db.runTransaction(async (tx) => {
+      const store = {
+        hasEvent: async () => (await tx.get(eventRef)).exists,
+        getBooking: async () => {
+          const s = await tx.get(bookingRef)
+          return s.exists ? s.data() : null
+        },
+        saveBooking: async (_id, ledger) => {
+          tx.set(bookingRef, ledger, { merge: true })
+        },
+        saveEvent: async (_id, meta) => {
+          tx.create(eventRef, { ...meta, receivedAt: FieldValue.serverTimestamp() })
+        },
+      }
+      return applyWebhookEventIdempotent(event, store, { businessId, serviceId, platformFeeRate })
     })
-    if (!claimed) {
+
+    if (txResult.duplicate) {
       res.status(200).json({ ok: true, duplicate: true })
       return
     }
 
-    // Resolve Primpy venue by spotSlotsCompanyId (if present on booking/metadata) and customer by email.
-    const companyId = event.booking?.companyId || event.booking?.metadata?.spotSlotsCompanyId || null
-    let venueId = 'spotslots'
+    const ledger = txResult.ledger
     let venueName = ''
-    if (typeof companyId === 'string' && companyId.trim()) {
-      const vSnap = await db.collection('users').where('spotSlotsCompanyId', '==', companyId.trim()).limit(1).get()
-      if (!vSnap.empty) {
-        venueId = vSnap.docs[0].id
-        const vd = vSnap.docs[0].data()
+    if (ledger.businessId) {
+      const vSnap = await db.doc(`users/${ledger.businessId}`).get()
+      if (vSnap.exists) {
+        const vd = vSnap.data()
         venueName = String(vd.shopName || vd.displayName || '').trim()
       }
     }
 
     let customerId = null
-    const custEmail = typeof event.booking?.customer?.email === 'string' ? event.booking.customer.email.trim() : ''
-    if (custEmail) {
+    if (ledger.customerEmail) {
       try {
-        const authUser = await getAuth().getUserByEmail(custEmail)
+        const authUser = await getAuth().getUserByEmail(ledger.customerEmail)
         if (authUser && !authUser.disabled) customerId = authUser.uid
       } catch {
         // Customer hasn't signed up on Primpy yet; booking is still stored with customerEmail.
@@ -412,9 +536,21 @@ export const primpy_spotSlotsWebhook = onRequest(
     }
 
     const apptId = spotSlotsAppointmentId(event.bookingId)
-    const apptData = mapSpotSlotsBookingToAppointment(event, { venueId, venueName, customerId })
+    const apptData = mapSpotSlotsBookingToAppointment(event, {
+      venueId: ledger.businessId || 'spotslots',
+      venueName,
+      customerId,
+      serviceId: ledger.serviceId || '',
+    })
     await db.collection('appointments').doc(apptId).set(apptData, { merge: true })
 
-    res.status(200).json({ ok: true, appointmentId: apptId, status: apptData.status })
+    res.status(200).json({
+      ok: true,
+      spotBookingId: ledger.spotBookingId,
+      appointmentId: apptId,
+      status: ledger.status,
+      businessOwedCents: ledger.businessOwedCents,
+      voucherSwapped: ledger.voucherSwapped,
+    })
   },
 )

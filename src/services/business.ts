@@ -1,5 +1,6 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { authReady, db } from '../firebase';
+import { httpsCallable } from 'firebase/functions';
+import { authReady, db, functions } from '../firebase';
 
 export interface VenueProfileForm {
   shopName: string;
@@ -19,6 +20,8 @@ export interface TreatmentDraft {
   /** Primpy category id used for grouping on the venue page. */
   category: string;
   description: string;
+  /** Spot Slots Experience ID (null until synced). */
+  spotExperienceId?: string | null;
 }
 
 function str(v: unknown): string {
@@ -47,6 +50,7 @@ export async function fetchVenueProfile(
       price: parseNum(o.price),
       category: str(o.category),
       description: str(o.description),
+      spotExperienceId: str(o.spotExperienceId) || null,
     };
   });
   return {
@@ -77,10 +81,20 @@ export async function saveVenueProfile(uid: string, form: VenueProfileForm): Pro
   );
 }
 
+const syncSpotSlotsFn = httpsCallable<
+  { businessId: string; serviceIds?: string[] },
+  { businessId: string; results: { serviceId: string; ok: boolean; spotExperienceId?: string | null; code?: string; error?: string }[] }
+>(functions, 'primpy_syncServiceToSpotSlots');
+
+/** Sync one or all services of a business to Spot Slots via Cloud Function. */
+export async function syncServicesToSpotSlots(businessId: string, serviceIds?: string[]) {
+  const { data } = await syncSpotSlotsFn({ businessId, serviceIds });
+  return data;
+}
+
 /**
- * Persist treatments as `barberServices`. Durations/prices are stored as
- * Snip-style strings ("45 min", "£40") so the data reads correctly in both apps;
- * `category` drives grouping on the venue page.
+ * Persist treatments as `barberServices` and trigger Spot Slots sync (best-effort).
+ * Preserves any existing `spotExperienceId` so editing doesn't lose sync links.
  */
 export async function saveTreatments(uid: string, treatments: TreatmentDraft[]): Promise<void> {
   const barberServices = treatments
@@ -92,10 +106,15 @@ export async function saveTreatments(uid: string, treatments: TreatmentDraft[]):
       price: `£${Math.max(0, Math.round(t.price))}`,
       category: t.category || '',
       description: t.description.trim(),
+      ...(t.spotExperienceId ? { spotExperienceId: t.spotExperienceId } : {}),
     }));
   await setDoc(doc(db, 'users', uid), { barberServices }, { merge: true });
+  // Best-effort sync to Spot Slots; surfaces warnings if function isn't deployed or payouts aren't ready.
+  await syncServicesToSpotSlots(uid).catch((err) => {
+    console.warn('Spot Slots service sync skipped/failed:', err);
+  });
 }
 
 export function emptyTreatment(): TreatmentDraft {
-  return { id: `svc-${Date.now()}`, name: '', duration: 30, price: 0, category: '', description: '' };
+  return { id: `svc-${Date.now()}`, name: '', duration: 30, price: 0, category: '', description: '', spotExperienceId: null };
 }
