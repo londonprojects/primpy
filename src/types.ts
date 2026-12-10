@@ -28,7 +28,9 @@ export interface Treatment {
   category?: string;
   /** Heading the treatment is grouped under on the venue page. */
   group: string;
-  /** Optional Spot Slots experience/tour id for opening this treatment directly. */
+  /** Spot Slots Experience ID synced from Primpy backend (Model A). Null until synced. */
+  spotExperienceId?: string | null;
+  /** Legacy alias for spotExperienceId. */
   spotSlotsTourId?: string;
 }
 

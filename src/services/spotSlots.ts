@@ -1,17 +1,25 @@
 /**
- * Spot Slots booking & Stripe checkout widget integration.
+ * Spot Slots Model A booking & Stripe checkout widget integration.
  *
- * Loads https://spotslots.app/embed.js on demand (without `data-button`, so it
- * never injects a floating button over Primpy's own UI) and opens the modal
- * checkout via `window.SpotBook.open(url)`.
+ * Primpy is the single Spot Slots company (`PRIMPY_COMPANY_ID`). Each business
+ * service is synced to a Spot Slots Experience (`service.spotExperienceId`), and
+ * Pay/Book buttons open the Spot Slots popup targeted directly to `?tour=<spotExperienceId>`.
+ *
+ * Loads https://spotslots.app/embed.js once in root layout with `data-company`
+ * and WITHOUT `data-button` so Primpy renders its own Pay/Book buttons.
  */
 
 const EMBED_ORIGIN = 'https://spotslots.app';
 const EMBED_SCRIPT = `${EMBED_ORIGIN}/embed.js`;
 
-export const DEFAULT_SPOTSLOTS_COMPANY_ID: string = (
-  import.meta.env.VITE_SPOTSLOTS_COMPANY_ID || ''
+export const PRIMPY_COMPANY_ID: string = (
+  import.meta.env.NEXT_PUBLIC_SPOTSLOTS_COMPANY_ID ||
+  import.meta.env.VITE_SPOTSLOTS_COMPANY_ID ||
+  ''
 ).trim();
+
+/** Backwards-compatible alias. */
+export const DEFAULT_SPOTSLOTS_COMPANY_ID = PRIMPY_COMPANY_ID;
 
 declare global {
   interface Window {
@@ -24,8 +32,8 @@ declare global {
 
 let loadPromise: Promise<boolean> | null = null;
 
-/** Load Spot Slots embed.js once. Resolves true if window.SpotBook is ready. */
-export function loadSpotSlots(): Promise<boolean> {
+/** Load Spot Slots embed.js once with `data-company` (and no `data-button`). */
+export function loadSpotSlots(companyId = PRIMPY_COMPANY_ID): Promise<boolean> {
   if (typeof window === 'undefined') return Promise.resolve(false);
   if (window.SpotBook) return Promise.resolve(true);
   if (!loadPromise) {
@@ -38,6 +46,7 @@ export function loadSpotSlots(): Promise<boolean> {
       }
       const s = document.createElement('script');
       s.src = EMBED_SCRIPT;
+      if (companyId) s.setAttribute('data-company', companyId);
       s.async = true;
       s.onload = () => resolve(!!window.SpotBook);
       s.onerror = () => {
@@ -51,15 +60,30 @@ export function loadSpotSlots(): Promise<boolean> {
 }
 
 /** Build the Spot Slots embed URL for a company (and optional experience/tour). */
-export function spotSlotsEmbedUrl(companyId: string, tourId?: string): string {
+export function spotSlotsEmbedUrl(companyId: string, spotExperienceId?: string | null): string {
   const base = `${EMBED_ORIGIN}/embed/${encodeURIComponent(companyId.trim())}`;
-  return tourId ? `${base}?tour=${encodeURIComponent(tourId.trim())}` : base;
+  const tour = spotExperienceId?.trim();
+  return tour ? `${base}?tour=${encodeURIComponent(tour)}` : base;
 }
 
 /** Open the Spot Slots modal checkout; falls back to a new tab if the script cannot load. */
-export async function openSpotSlotsBooking(companyId: string, tourId?: string): Promise<void> {
-  const url = spotSlotsEmbedUrl(companyId, tourId);
-  const ready = await loadSpotSlots();
-  if (ready && window.SpotBook?.open(url)) return;
+export async function openSpotSlotsBooking(companyId: string, spotExperienceId?: string | null): Promise<boolean> {
+  if (!companyId.trim()) return false;
+  const url = spotSlotsEmbedUrl(companyId, spotExperienceId);
+  const ready = await loadSpotSlots(companyId);
+  if (ready && window.SpotBook?.open(url)) return true;
   window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
+/**
+ * Open the Spot Slots popup targeted to ONE specific synced service (`?tour=<spotExperienceId>`).
+ * Returns false if `spotExperienceId` or `PRIMPY_COMPANY_ID` is missing.
+ */
+export async function openSpotSlotsService(
+  spotExperienceId: string | null | undefined,
+  companyId = PRIMPY_COMPANY_ID,
+): Promise<boolean> {
+  if (!spotExperienceId?.trim() || !companyId.trim()) return false;
+  return openSpotSlotsBooking(companyId, spotExperienceId);
 }

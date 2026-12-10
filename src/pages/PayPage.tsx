@@ -4,7 +4,7 @@ import { useVenue } from '../hooks/useVenues';
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
 import { createAppointment } from '../services/appointments';
-import { DEFAULT_SPOTSLOTS_COMPANY_ID, openSpotSlotsBooking } from '../services/spotSlots';
+import { PRIMPY_COMPANY_ID, openSpotSlotsService } from '../services/spotSlots';
 import FloatingBar, { BarSpacer } from '../components/FloatingBar';
 import { LoginGate, Spinner } from '../components/ui';
 import { bookUrl, readBookingParams } from '../utils/booking';
@@ -13,7 +13,7 @@ import NotFoundPage from './NotFoundPage';
 
 /**
  * Step 3 of booking: confirm pay-at-venue booking (online card checkout is
- * handled directly by the Spot Slots widget on the venue page).
+ * handled directly by the Spot Slots widget targeted to each service).
  */
 export default function PayPage() {
   const { id } = useParams<{ id: string }>();
@@ -42,8 +42,7 @@ export default function PayPage() {
 
   const total = items.reduce((a, t) => a + t.price, 0);
   const when = whenText(params.d, params.time);
-  const spotCompany = !venue.example ? venue.spotSlotsCompanyId || DEFAULT_SPOTSLOTS_COMPANY_ID : '';
-  const spotTour = (items.length === 1 ? items[0].spotSlotsTourId : undefined) || venue.spotSlotsTourId;
+  const spotExperienceId = !venue.example && PRIMPY_COMPANY_ID && items.length === 1 ? items[0].spotExperienceId : null;
 
   const confirm = async () => {
     if (creating.current) return;
@@ -94,10 +93,10 @@ export default function PayPage() {
               <div className="muted" style={{ fontSize: 14, marginTop: 2 }}>Nothing to pay today</div>
             </div>
           </div>
-          {spotCompany && (
+          {spotExperienceId && (
             <button
               className="radio-card"
-              onClick={() => void openSpotSlotsBooking(spotCompany, spotTour)}
+              onClick={() => void openSpotSlotsService(spotExperienceId, PRIMPY_COMPANY_ID)}
               style={{ textAlign: 'left' }}
             >
               <span className="dot" />

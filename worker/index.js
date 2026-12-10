@@ -3,10 +3,28 @@
 import { posthogProxy, POSTHOG_PROXY_PATH } from './posthogProxy.js';
 import { seoFetch } from './seo.js';
 
+const SPOTSLOTS_WEBHOOK_PATH = '/api/webhooks/spotslots';
+const DEFAULT_SPOTSLOTS_WEBHOOK_TARGET =
+  'https://europe-west2-currentlyremote-snip.cloudfunctions.net/primpy_spotSlotsWebhook';
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname.startsWith(`${POSTHOG_PROXY_PATH}/`)) return posthogProxy(request);
+    if (pathname === SPOTSLOTS_WEBHOOK_PATH) {
+      if (request.method !== 'POST') {
+        return new Response(JSON.stringify({ error: 'Method not allowed. Use POST.' }), {
+          status: 405,
+          headers: { Allow: 'POST', 'Content-Type': 'application/json' },
+        });
+      }
+      const target = env.SPOTSLOTS_WEBHOOK_TARGET || DEFAULT_SPOTSLOTS_WEBHOOK_TARGET;
+      const headers = new Headers();
+      const sig = request.headers.get('spot-signature');
+      if (sig) headers.set('spot-signature', sig);
+      headers.set('content-type', request.headers.get('content-type') || 'application/json');
+      return fetch(target, { method: 'POST', headers, body: request.body });
+    }
     return seoFetch(request, env);
   },
 };

@@ -31,6 +31,7 @@ import BusinessBookingsPage from './pages/business/BusinessBookingsPage';
 import BusinessTreatmentsPage from './pages/business/BusinessTreatmentsPage';
 import BusinessProfilePage from './pages/business/BusinessProfilePage';
 import { bookUrl } from './utils/booking';
+import { loadSpotSlots, PRIMPY_COMPANY_ID } from './services/spotSlots';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -61,6 +62,9 @@ function LegacyBookRedirect() {
 
 export default function App() {
   const narrow = useNarrow();
+  useEffect(() => {
+    if (PRIMPY_COMPANY_ID) void loadSpotSlots(PRIMPY_COMPANY_ID);
+  }, []);
   return (
     <div className="app">
       <ScrollToTop />

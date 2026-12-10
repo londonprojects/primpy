@@ -9,7 +9,9 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_APP_ID: string;
   readonly VITE_MAPTILER_KEY?: string;
   readonly VITE_API_BASE_URL: string;
-  /** Default Spot Slots company id for embedded booking & Stripe checkout. */
+  /** Primpy's Spot Slots company ID (Model A). */
+  readonly NEXT_PUBLIC_SPOTSLOTS_COMPANY_ID?: string;
+  /** Alias for Primpy's Spot Slots company ID. */
   readonly VITE_SPOTSLOTS_COMPANY_ID?: string;
 }
 

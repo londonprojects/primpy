@@ -429,6 +429,7 @@ export function mergeTreatments(existingServices, incomingTreatments) {
         name: t.name,
         duration: t.duration,
         price: t.price,
+        ...(prev.spotExperienceId ? { spotExperienceId: prev.spotExperienceId } : {}),
         ...(t.description ? { description: t.description } : {}),
         ...(t.category ? { category: t.category } : {}),
       }

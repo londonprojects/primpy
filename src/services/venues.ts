@@ -66,6 +66,7 @@ function mapTreatments(d: Record<string, unknown>): Treatment[] {
         description: str(o.description) || undefined,
         category: str(o.category) || undefined,
         group: treatmentGroup(o, name),
+        spotExperienceId: str(o.spotExperienceId) || str(o.spotSlotsTourId) || str(o.spotSlotsTour) || null,
         spotSlotsTourId: str(o.spotSlotsTourId) || str(o.spotSlotsTour) || undefined,
       };
     })
