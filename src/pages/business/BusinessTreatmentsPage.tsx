@@ -7,8 +7,34 @@ import {
   emptyTreatment,
   fetchVenueProfile,
   saveTreatments,
+  type SpotSyncResult,
   type TreatmentDraft,
 } from '../../services/business';
+
+/** One line under a treatment saying whether it's on Spot Slots. */
+function SpotStatus({ row, result }: { row: TreatmentDraft; result?: SpotSyncResult }) {
+  if (result && !result.ok) {
+    const draft = Boolean(result.spotExperienceId);
+    return (
+      <div className={`spot-status ${draft ? 'draft' : 'off'}`}>
+        {draft ? 'On Spot Slots as a draft, not bookable yet: ' : 'Not on Spot Slots: '}
+        {result.error || result.code || 'sync failed'}
+      </div>
+    );
+  }
+  if (result?.ok) {
+    return result.bookingEnabled === false ? (
+      <div className="spot-status draft">On Spot Slots, booking switched off</div>
+    ) : (
+      <div className="spot-status on">On Spot Slots</div>
+    );
+  }
+  return row.spotExperienceId ? (
+    <div className="spot-status on">On Spot Slots</div>
+  ) : (
+    <div className="spot-status none">Not on Spot Slots yet. Save to sync it.</div>
+  );
+}
 
 export default function BusinessTreatmentsPage() {
   const { user } = useAuth();
@@ -16,6 +42,7 @@ export default function BusinessTreatmentsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [sync, setSync] = useState<Record<string, SpotSyncResult>>({});
 
   useEffect(() => {
     if (!user) return;
@@ -37,8 +64,24 @@ export default function BusinessTreatmentsPage() {
     setBusy(true);
     setMsg('');
     try {
-      await saveTreatments(user.id, rows);
-      setMsg('Saved');
+      const outcome = await saveTreatments(user.id, rows);
+      const byId: Record<string, SpotSyncResult> = {};
+      for (const r of outcome.results ?? []) byId[r.serviceId] = r;
+      setSync(byId);
+      // Reload so rows pick up the Spot Slots ids the sync just stored.
+      const { treatments } = await fetchVenueProfile(user.id);
+      setRows(treatments);
+      if (outcome.error) {
+        setMsg(`Saved, but couldn't sync to Spot Slots: ${outcome.error}`);
+      } else {
+        const results = outcome.results ?? [];
+        const live = results.filter((r) => r.ok && r.bookingEnabled !== false).length;
+        setMsg(
+          results.length === 0 || live === results.length
+            ? 'Saved'
+            : `Saved. ${live} of ${results.length} treatments are bookable on Spot Slots.`,
+        );
+      }
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Save failed');
     } finally {
@@ -86,6 +129,7 @@ export default function BusinessTreatmentsPage() {
                 <input className="input h48" type="number" min={0} value={r.price} onChange={(e) => update(r.id, { price: Number(e.target.value) })} />
               </label>
               <button className="icon-btn" title="Remove" onClick={() => remove(r.id)}>✕</button>
+              {r.name.trim() && <SpotStatus row={r} result={sync[r.id]} />}
             </div>
           ))
         )}

@@ -34,15 +34,54 @@ const SERVICE = {
 test('serviceExternalRef is deterministic and round-trips through parseExternalRef', () => {
   const ref1 = serviceExternalRef('biz_42', 'svc-0')
   const ref2 = serviceExternalRef('biz_42', 'svc-0')
-  assert.equal(ref1, 'primpy-biz-biz_42-svc-svc-0')
+  assert.equal(ref1, 'primpy-biz_42-svc-0')
   assert.equal(ref1, ref2)
   assert.deepEqual(parseExternalRef(ref1), { businessId: 'biz_42', serviceId: 'svc-0' })
   assert.equal(parseExternalRef('other-format'), null)
 })
 
+test('serviceExternalRef fits Spot Slots 60-char rule for a real venue uid and Treatments-page id', () => {
+  // Firebase uid (28 chars) + `svc-${Date.now()}` (17 chars): the old
+  // `primpy-biz-…-svc-…` form came to 61 and Spot Slots refused every create.
+  const ref = serviceExternalRef('OjsSIgGrGOU4Da9yu7TXeXqT7GD3', 'svc-1793058131822')
+  assert.equal(ref, 'primpy-OjsSIgGrGOU4Da9yu7TXeXqT7GD3-svc-1793058131822')
+  assert.ok(ref.length <= 60, `ref is ${ref.length} chars`)
+  assert.match(ref, /^[A-Za-z0-9._-]{1,60}$/)
+  assert.deepEqual(parseExternalRef(ref), {
+    businessId: 'OjsSIgGrGOU4Da9yu7TXeXqT7GD3',
+    serviceId: 'svc-1793058131822',
+  })
+})
+
+test('parseExternalRef still reads the original primpy-biz-…-svc-… form', () => {
+  assert.deepEqual(parseExternalRef('primpy-biz-biz42-svc-svc7'), { businessId: 'biz42', serviceId: 'svc7' })
+})
+
+test('serviceExternalRef throws INVALID_EXTERNAL_REF when the ref cannot fit Spot Slots rules', () => {
+  const tooLong = () => serviceExternalRef('OjsSIgGrGOU4Da9yu7TXeXqT7GD3', 'svc-' + '9'.repeat(30))
+  assert.throws(tooLong, (err) => err instanceof SpotSlotsApiError && err.code === 'INVALID_EXTERNAL_REF')
+  const badChars = () => serviceExternalRef('biz_42', 'svc 1')
+  assert.throws(badChars, (err) => err instanceof SpotSlotsApiError && err.code === 'INVALID_EXTERNAL_REF')
+  const hyphenBiz = () => serviceExternalRef('biz-42', 'svc-1')
+  assert.throws(hyphenBiz, (err) => err instanceof SpotSlotsApiError && err.code === 'INVALID_EXTERNAL_REF')
+})
+
+test('syncServiceToSpotSlots reports an unbuildable ref without calling Spot Slots', async () => {
+  let called = false
+  const fetchImpl = async () => {
+    called = true
+    throw new Error('should not be called')
+  }
+  await assert.rejects(
+    () => syncServiceToSpotSlots(BUSINESS, { ...SERVICE, id: 'svc-' + '9'.repeat(60) }, { apiKey: 'spot_test_key', fetchImpl }),
+    (err) => err instanceof SpotSlotsApiError && err.code === 'INVALID_EXTERNAL_REF',
+  )
+  assert.equal(called, false)
+})
+
 test('buildExperiencePayload produces expected Spot Slots experience shape', () => {
   const payload = buildExperiencePayload(BUSINESS, SERVICE)
-  assert.equal(payload.externalRef, 'primpy-biz-biz_42-svc-svc-0')
+  assert.equal(payload.externalRef, 'primpy-biz_42-svc-0')
   assert.equal(payload.title, 'The Glow Bar — Cut & Blow Dry')
   assert.equal(payload.summary, 'Wash, precision cut and blow dry')
   assert.equal(payload.meetingPoint, '14 Redchurch Street, London, E2 7DD')
@@ -76,7 +115,7 @@ test('syncServiceToSpotSlots POSTs experience and PATCHes bookingEnabled with Be
   assert.deepEqual(res, {
     spotExperienceId: 'exp_abc123',
     bookingEnabled: true,
-    externalRef: 'primpy-biz-biz_42-svc-svc-0',
+    externalRef: 'primpy-biz_42-svc-0',
   })
   assert.equal(calls.length, 2)
   assert.equal(calls[0].url, `${SPOTSLOTS_API_BASE}/v1/experiences`)

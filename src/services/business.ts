@@ -81,9 +81,28 @@ export async function saveVenueProfile(uid: string, form: VenueProfileForm): Pro
   );
 }
 
+/** Outcome of syncing one treatment to Spot Slots. */
+export interface SpotSyncResult {
+  serviceId: string;
+  ok: boolean;
+  spotExperienceId?: string | null;
+  /** Whether customers can book it on Spot Slots (false = saved there as a draft). */
+  bookingEnabled?: boolean;
+  code?: string;
+  error?: string;
+}
+
+/** What happened to the Spot Slots sync after a save. */
+export interface SpotSyncOutcome {
+  /** Per-treatment results, or null if the sync couldn't run at all. */
+  results: SpotSyncResult[] | null;
+  /** Why the sync couldn't run (network, not signed in, …), if it didn't. */
+  error: string | null;
+}
+
 const syncSpotSlotsFn = httpsCallable<
   { businessId: string; serviceIds?: string[] },
-  { businessId: string; results: { serviceId: string; ok: boolean; spotExperienceId?: string | null; code?: string; error?: string }[] }
+  { businessId: string; results: SpotSyncResult[] }
 >(functions, 'primpy_syncServiceToSpotSlots');
 
 /** Sync one or all services of a business to Spot Slots via Cloud Function. */
@@ -93,10 +112,12 @@ export async function syncServicesToSpotSlots(businessId: string, serviceIds?: s
 }
 
 /**
- * Persist treatments as `barberServices` and trigger Spot Slots sync (best-effort).
+ * Persist treatments as `barberServices`, then sync them to Spot Slots.
  * Preserves any existing `spotExperienceId` so editing doesn't lose sync links.
+ * The save itself throws on failure; the sync never does — its outcome is returned
+ * so the page can show which treatments made it to Spot Slots and why others didn't.
  */
-export async function saveTreatments(uid: string, treatments: TreatmentDraft[]): Promise<void> {
+export async function saveTreatments(uid: string, treatments: TreatmentDraft[]): Promise<SpotSyncOutcome> {
   const barberServices = treatments
     .filter((t) => t.name.trim())
     .map((t) => ({
@@ -109,10 +130,14 @@ export async function saveTreatments(uid: string, treatments: TreatmentDraft[]):
       ...(t.spotExperienceId ? { spotExperienceId: t.spotExperienceId } : {}),
     }));
   await setDoc(doc(db, 'users', uid), { barberServices }, { merge: true });
-  // Best-effort sync to Spot Slots; surfaces warnings if function isn't deployed or payouts aren't ready.
-  await syncServicesToSpotSlots(uid).catch((err) => {
-    console.warn('Spot Slots service sync skipped/failed:', err);
-  });
+  try {
+    const { results } = await syncServicesToSpotSlots(uid);
+    for (const r of results) if (!r.ok) console.warn(`Spot Slots sync failed for ${r.serviceId}: ${r.code} ${r.error}`);
+    return { results, error: null };
+  } catch (err) {
+    console.warn('Spot Slots service sync failed:', err);
+    return { results: null, error: err instanceof Error ? err.message : 'Could not reach Spot Slots.' };
+  }
 }
 
 export function emptyTreatment(): TreatmentDraft {

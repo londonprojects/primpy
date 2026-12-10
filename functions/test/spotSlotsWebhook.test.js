@@ -6,6 +6,7 @@ import {
   computeSpotBookingLedger,
   mapSpotSlotsBookingToAppointment,
   parseWebhookEvent,
+  resolveBookingTargetFromPayload,
   spotSlotsAppointmentId,
   verifySpotSignature,
 } from '../spotSlotsWebhook.js'
@@ -213,4 +214,15 @@ test('mapSpotSlotsBookingToAppointment maps created, deposit, and cancelled book
   assert.equal(appt.amountPaid, 13)
   assert.equal(appt.paymentMethod, 'deposit')
   assert.equal(appt.source, 'spotslots-webhook')
+})
+
+test('resolveBookingTargetFromPayload reads the current primpy-<businessId>-<serviceId> externalRef', () => {
+  const target = resolveBookingTargetFromPayload({
+    experience: { id: 'exp_5', externalRef: 'primpy-OjsSIgGrGOU4Da9yu7TXeXqT7GD3-svc-1793058131822' },
+  })
+  assert.deepEqual(target, {
+    spotExperienceId: 'exp_5',
+    businessId: 'OjsSIgGrGOU4Da9yu7TXeXqT7GD3',
+    serviceId: 'svc-1793058131822',
+  })
 })

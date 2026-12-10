@@ -408,6 +408,12 @@ export const primpy_syncServiceToSpotSlots = onCall(
         })
         results.push({ serviceId: svcId, ok: true, ...synced })
       } catch (err) {
+        console.warn(`[primpy] Spot Slots sync failed for ${businessId}/${svcId}`, {
+          code: err instanceof SpotSlotsApiError ? err.code : 'SYNC_FAILED',
+          status: err instanceof SpotSlotsApiError ? err.status : null,
+          message: err instanceof Error ? err.message : String(err),
+          spotExperienceId: err instanceof SpotSlotsApiError ? err.spotExperienceId : null,
+        })
         if (err instanceof SpotSlotsApiError && err.spotExperienceId) {
           services[i] = { ...svc, id: svcId, spotExperienceId: err.spotExperienceId }
           changed = true
