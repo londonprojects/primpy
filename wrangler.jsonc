@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "primpy",
-  // Only handles the PostHog proxy (/k7/*, see worker/posthogProxy.js); everything else is plain static assets
+  // The PostHog proxy (/k7/*, see worker/posthogProxy.js) and SEO for pages (worker/seo.js)
   "main": "worker/index.js",
   "compatibility_date": "2026-10-19",
   "observability": { "enabled": true },
@@ -9,6 +9,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/k7/*"]
+    // Pages, /sitemap.xml and /k7/* run the Worker first; built files and venue images skip it
+    "run_worker_first": ["/*", "!/assets/*", "!/venues/*"]
   }
 }
