@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVenue } from '../hooks/useVenues';
 import { fetchVenueReviews } from '../services/stubs';
 import { PRIMPY_COMPANY_ID, isSpotBookable, openSpotSlotsService, spotCheckoutIds } from '../services/spotSlots';
 import { useUserData } from '../context/UserDataContext';
 import type { Review, Treatment, Venue } from '../types';
-import { ExampleBadge, ratingText } from '../components/VenueCards';
+import { ratingText } from '../components/VenueCards';
 import FloatingBar, { BarSpacer } from '../components/FloatingBar';
 import Gallery from '../components/Gallery';
 import { MapPlaceholder, Spinner } from '../components/ui';
@@ -24,6 +25,21 @@ const TABS: [Tab, string][] = [
 ];
 const AVATARS = ['#ffd98a', '#bfe3de', '#f6c9bd', '#d8dcf5'];
 
+/** Live height of the sticky site header, so the section tabs and sidebar stick just below it. */
+function useHeaderHeight(): number {
+  const [h, setH] = useState(71);
+  useLayoutEffect(() => {
+    const el = document.querySelector<HTMLElement>('.header');
+    if (!el) return;
+    const read = () => setH(Math.round(el.getBoundingClientRect().height));
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return h;
+}
+
 export default function VenuePage() {
   const { id } = useParams<{ id: string }>();
   const [sp, setSp] = useSearchParams();
@@ -33,6 +49,7 @@ export default function VenuePage() {
   const [tab, setTab] = useState<Tab>('treat');
   const [galOpen, setGalOpen] = useState(false);
   const [spotBooked, setSpotBooked] = useState(false);
+  const headerH = useHeaderHeight();
 
   const spotCompany = venue && !venue.example ? PRIMPY_COMPANY_ID : '';
 
@@ -102,12 +119,15 @@ export default function VenuePage() {
     }
   };
 
+  const countText = `${items.length} treatment${items.length === 1 ? '' : 's'}`;
+  const ctaText = checkoutIds ? 'Book & pay now' : 'Choose a time';
+
   return (
-    <>
+    <div className="venue-page" style={{ '--venue-header-h': `${headerH}px` } as CSSProperties}>
       <div className="wrap" style={{ paddingTop: 16 }}>
-        <div className="photo-hero" style={{ height: 'clamp(300px,46vw,480px)' }}>
+        <div className="photo-hero venue-hero" style={{ height: 'clamp(300px,46vw,480px)' }}>
           <img src={venue.image} alt={venue.name} />
-          <div className="scrim" style={{ background: 'linear-gradient(to top,rgba(8,14,12,.78) 0%,rgba(8,14,12,0) 55%)' }} />
+          <div className="scrim" />
           <button className="pill-white" style={{ position: 'absolute', left: 16, top: 16 }} onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/search'))}>
             ← Back
           </button>
@@ -118,6 +138,7 @@ export default function VenuePage() {
             <button
               className="pill-white"
               title={saved ? 'Remove from saved' : 'Save'}
+              aria-label={saved ? 'Remove from saved' : 'Save'}
               aria-pressed={saved}
               onClick={() => toggleSaved(venue.id)}
               style={{ width: 44, padding: 0, borderRadius: '50%', fontSize: 20, color: saved ? 'var(--heart)' : 'var(--ink)' }}
@@ -127,74 +148,138 @@ export default function VenuePage() {
           </div>
           <div className="hero-text">
             <div className="row" style={{ gap: 8, marginBottom: 12 }}>
-              <span style={{ background: 'var(--amber)', color: 'var(--ink)', borderRadius: 999, padding: '5px 11px', fontSize: 13, fontWeight: 700 }}>
+              <span className="hero-pill hero-pill-rating">
                 ★ {ratingText(venue)} · {venue.totalReviews} reviews
               </span>
-              <span style={{ background: 'rgba(255,255,255,.18)', borderRadius: 999, padding: '5px 11px', fontSize: 13, fontWeight: 600 }}>
+              <span className={`hero-pill hero-pill-dark${closedToday ? ' closed' : ''}`}>
+                <i aria-hidden="true" />
                 {closedToday ? 'Closed today' : `Open today · until ${CLOSING_TIME}`}
               </span>
             </div>
-            <h1 className="h-venue">{venue.name}{venue.example && <ExampleBadge />}</h1>
-            {venue.example && <div style={{ marginTop: 6, fontSize: 14, fontWeight: 600 }}>Example venue — not bookable</div>}
-            <div style={{ marginTop: 10, fontSize: 16 }}>{venue.address}</div>
+            <h1 className="h-venue">
+              {venue.name}
+              {venue.example && <span className="venue-example-badge">Example</span>}
+            </h1>
+            <div className="venue-hero-sub">
+              {venue.example && <strong>Example venue — not bookable · </strong>}
+              {venue.address}
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="sticky-sub" style={{ marginTop: 16 }}>
-        <div className="wrap hscroll" style={{ paddingTop: 10, paddingBottom: 10, gap: 6 }}>
+      <div className="sticky-sub venue-tabs" style={{ marginTop: 16 }}>
+        <div className="wrap hscroll venue-tabs-inner" role="tablist" aria-label="Venue sections">
           {TABS.map(([tid, label]) => (
-            <button
-              key={tid}
-              onClick={() => setTab(tid)}
-              style={{ flex: '0 0 auto', border: 0, borderRadius: 999, padding: '0 18px', height: 42, fontSize: 15, fontWeight: 600, background: tab === tid ? 'var(--ink)' : 'transparent', color: tab === tid ? '#fff' : 'var(--ink)' }}
-            >
+            <button key={tid} role="tab" aria-selected={tab === tid} className="venue-tab" onClick={() => setTab(tid)}>
               {label}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="wrap" style={{ paddingTop: 28, paddingBottom: 64 }}>
-        {spotBooked && (
-          <div className="banner-teal" style={{ marginBottom: 20, padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <span>
-              <strong>Booking confirmed!</strong> Your payment is being finalised — check your email for your booking confirmation and receipt.
-            </span>
-            <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => setSpotBooked(false)}>
-              Dismiss
+      <div className="wrap venue-body">
+        <div style={{ minWidth: 0 }}>
+          {spotBooked && (
+            <div className="banner-teal" style={{ marginBottom: 20, padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <span>
+                <strong>Booking confirmed!</strong> Your payment is being finalised — check your email for your booking confirmation and receipt.
+              </span>
+              <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => setSpotBooked(false)}>
+                Dismiss
+              </button>
+            </div>
+          )}
+          {tab === 'treat' && <Treatments venue={venue} sel={sel} spotCompany={spotCompany} onToggle={toggle} onBookService={bookService} />}
+          {tab === 'reviews' && <Reviews venue={venue} />}
+          {tab === 'about' && <About venue={venue} />}
+          {tab === 'map' &&
+            (MAPTILER_KEY && venue.coordinate ? (
+              <MapPlaceholder style={{ height: 340 }}>
+                <MapView
+                  pins={[{ id: venue.id, lat: venue.coordinate.latitude, lng: venue.coordinate.longitude, label: venue.name, title: venue.address, example: venue.example, selected: true }]}
+                  onPin={() => undefined}
+                />
+              </MapPlaceholder>
+            ) : (
+              <MapPlaceholder label={`map · ${venue.address}`} style={{ height: 340 }} />
+            ))}
+          {items.length > 0 && <BarSpacer className="fbar-narrow-only" />}
+        </div>
+
+        <aside className="venue-side" aria-label="Your selection">
+          <div className="card vsum">
+            <h2 className="vsum-title">Your selection</h2>
+            {items.length === 0 ? (
+              <div className="vsum-empty">
+                <strong>Pick one or more treatments</strong>
+                They’ll add up here, then choose a time.
+              </div>
+            ) : (
+              <>
+                <ul className="vsum-list">
+                  {items.map((t) => (
+                    <li key={t.id} className="vsum-item">
+                      <div className="vsum-item-main">
+                        <div className="vsum-item-name">{t.name}</div>
+                        <div className="vsum-item-dur">{fmtDur(t.duration)}</div>
+                      </div>
+                      <span className="vsum-item-price">{t.price > 0 ? money(t.price) : '—'}</span>
+                      <button type="button" className="vsum-remove" aria-label={`Remove ${t.name}`} title="Remove" onClick={() => toggle(t.id)}>
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="vsum-totals">
+                  <div className="sum-row">
+                    <span className="muted">Total duration</span>
+                    <span style={{ fontWeight: 600 }}>{fmtDur(dur)}</span>
+                  </div>
+                  <div className="sum-row total">
+                    <span>Total</span>
+                    <span>{money(total)}</span>
+                  </div>
+                </div>
+              </>
+            )}
+            <button className="btn btn-amber btn-block h52 btn-bold vsum-cta" disabled={!items.length || venue.example} onClick={openBook}>
+              {ctaText}
             </button>
+            {venue.example && <div className="vsum-note">Example venue — not bookable</div>}
+            <ul className="vfacts">
+              <li>
+                <span className="k" style={{ color: 'var(--amber)' }}>★</span>
+                <span>
+                  <strong>{ratingText(venue)}</strong> <span className="muted">· {venue.totalReviews} reviews</span>
+                </span>
+              </li>
+              <li>
+                <span className="k">⌖</span>
+                <span>{venue.address}</span>
+              </li>
+              <li>
+                <span className="k">◷</span>
+                <span>{closedToday ? 'Closed today' : `Open today · 9:00 – ${CLOSING_TIME}`}</span>
+              </li>
+            </ul>
           </div>
-        )}
-        {tab === 'treat' && <Treatments venue={venue} sel={sel} spotCompany={spotCompany} onToggle={toggle} onBookService={bookService} />}
-        {tab === 'reviews' && <Reviews venue={venue} />}
-        {tab === 'about' && <About venue={venue} />}
-        {tab === 'map' &&
-          (MAPTILER_KEY && venue.coordinate ? (
-            <MapPlaceholder style={{ height: 340 }}>
-              <MapView
-                pins={[{ id: venue.id, lat: venue.coordinate.latitude, lng: venue.coordinate.longitude, label: venue.name, title: venue.address, example: venue.example, selected: true }]}
-                onPin={() => undefined}
-              />
-            </MapPlaceholder>
-          ) : (
-            <MapPlaceholder label={`map · ${venue.address}`} style={{ height: 340 }} />
-          ))}
-        {items.length > 0 && <BarSpacer />}
+        </aside>
       </div>
 
       {items.length > 0 && (
         <FloatingBar
+          className="fbar-narrow-only"
           maxWidth={880}
-          title={`${items.length} treatment${items.length === 1 ? '' : 's'} · ${money(total)}`}
-          sub={`${fmtDur(dur)} · ${venue.name}`}
-          cta={venue.example ? 'Example venue — not bookable' : checkoutIds ? 'Book & pay now' : 'Choose time'}
+          title={`${countText} · ${fmtDur(dur)} · ${money(total)}`}
+          sub={venue.example ? 'Example venue — not bookable' : venue.name}
+          cta={venue.example ? 'Not bookable' : checkoutIds ? 'Book & pay' : 'Continue'}
           disabled={venue.example}
           onCta={openBook}
         />
       )}
       {galOpen && <Gallery title={venue.name} photos={venue.photos} onClose={() => setGalOpen(false)} />}
-    </>
+    </div>
   );
 }
 
@@ -226,52 +311,44 @@ function Treatments({
   return (
     <>
       {groups.map((g) => (
-        <div key={g.name} style={{ marginBottom: 32 }}>
-          <h3 className="h-card" style={{ marginBottom: 14 }}>{g.name}</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(100%,280px),1fr))', gap: 12 }}>
+        <section key={g.name} className="tgroup">
+          <h3 className="h-card">{g.name}</h3>
+          <div className="tlist">
             {g.items.map((t) => {
               const on = sel.includes(t.id);
               const synced = Boolean(spotCompany && isSpotBookable(t));
               return (
-                <div
-                  key={t.id}
-                  style={{ textAlign: 'left', background: on ? 'var(--teal-soft)' : '#fff', border: `2px solid ${on ? 'var(--teal)' : 'var(--line)'}`, borderRadius: 20, padding: 18, display: 'flex', flexDirection: 'column', gap: 10, color: 'var(--ink)', minHeight: 160 }}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => onToggle(t.id)}
-                    style={{ textAlign: 'left', background: 'transparent', border: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 8, color: 'inherit', cursor: 'pointer', flex: 1 }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', width: '100%' }}>
-                      <span style={{ fontWeight: 700, fontSize: 17 }}>{t.name}</span>
-                      <span style={{ flex: '0 0 auto', width: 28, height: 28, borderRadius: '50%', border: `2px solid ${on ? 'var(--teal)' : 'var(--line)'}`, background: on ? 'var(--teal)' : '#fff', color: '#fff', fontSize: 15, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        {on ? '✓' : ''}
-                      </span>
-                    </div>
-                    {t.description && <span className="muted" style={{ fontSize: 14, lineHeight: 1.4 }}>{t.description}</span>}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginTop: 'auto', fontSize: 15 }}>
-                      <span className="muted">{fmtDur(t.duration)}</span>
-                      <span style={{ fontWeight: 700 }}>{t.price > 0 ? money(t.price) : '—'}</span>
-                    </div>
+                <div key={t.id} className={on ? 'trow on' : 'trow'}>
+                  <button type="button" role="checkbox" aria-checked={on} className="trow-btn" onClick={() => onToggle(t.id)}>
+                    <span className="trow-main">
+                      <span className="trow-name">{t.name}</span>
+                      {t.description && <span className="trow-desc">{t.description}</span>}
+                    </span>
+                    <span className="trow-meta">
+                      <span className="dur">{fmtDur(t.duration)}</span>
+                      <span className="price">{t.price > 0 ? money(t.price) : '—'}</span>
+                    </span>
+                    <span className="trow-check" aria-hidden="true">{on ? '✓' : ''}</span>
                   </button>
                   {spotCompany && (
-                    <button
-                      type="button"
-                      className="btn btn-teal btn-sm h44 btn-bold"
-                      disabled={!synced || venue.example}
-                      title={!synced ? 'Online booking is not enabled for this service yet' : `Book ${t.name}`}
-                      onClick={() => onBookService(t)}
-                      style={{ width: '100%' }}
-                    >
-                      {synced ? 'Book & pay' : 'Online booking unavailable'}
-                    </button>
+                    <div className="trow-book">
+                      <button
+                        type="button"
+                        className="btn btn-teal btn-sm h44 btn-bold"
+                        disabled={!synced || venue.example}
+                        title={!synced ? 'Online booking is not enabled for this service yet' : `Book ${t.name}`}
+                        onClick={() => onBookService(t)}
+                        style={{ width: '100%' }}
+                      >
+                        {synced ? 'Book & pay' : 'Online booking unavailable'}
+                      </button>
+                    </div>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       ))}
     </>
   );

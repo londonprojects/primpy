@@ -34,8 +34,12 @@ export default function MapPanel({
       let left: number;
       let top: number;
       if (v.coordinate && withCoords.length > 1 && maxLat > minLat && maxLng > minLng) {
+        // "Fit bounds" for the placeholder: spread the pins over the panel, clear of the bottom card.
         left = 10 + ((v.coordinate.longitude - minLng) / (maxLng - minLng)) * 70;
         top = 12 + ((maxLat - v.coordinate.latitude) / (maxLat - minLat)) * 50;
+      } else if (v.coordinate && withCoords.length === 1) {
+        left = 42;
+        top = 36;
       } else {
         // Stable pseudo-position from the id until coordinates exist.
         const h = Array.from(v.id).reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);

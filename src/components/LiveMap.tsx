@@ -12,11 +12,31 @@ export interface MapPin {
   selected?: boolean;
 }
 
+/** Room for the selected-venue card along the bottom of the panel. */
+const FIT_PADDING = { top: 56, right: 56, bottom: 120, left: 56 };
+
+function fit(m: maplibregl.Map, pins: MapPin[]) {
+  if (!pins.length) return;
+  if (pins.length === 1) {
+    m.jumpTo({ center: [pins[0].lng, pins[0].lat], zoom: 14 });
+    return;
+  }
+  const bounds = new maplibregl.LngLatBounds();
+  pins.forEach((p) => bounds.extend([p.lng, p.lat]));
+  const { clientWidth: w, clientHeight: h } = m.getContainer();
+  // Small panels can't fit the full padding; fall back to a lighter one rather than failing to fit.
+  const padding = w > 260 && h > 300 ? FIT_PADDING : 24;
+  m.fitBounds(bounds, { padding, maxZoom: 14, duration: 0 });
+}
+
 /** MapLibre + MapTiler streets map. Lazy-loaded; only rendered when VITE_MAPTILER_KEY is set. */
 export default function LiveMap({ pins, apiKey, onPin }: { pins: MapPin[]; apiKey: string; onPin: (id: string) => void }) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const markers = useRef<maplibregl.Marker[]>([]);
+  const fitKey = useRef('');
+  const pinsRef = useRef(pins);
+  pinsRef.current = pins;
   const onPinRef = useRef(onPin);
   onPinRef.current = onPin;
 
@@ -30,7 +50,16 @@ export default function LiveMap({ pins, apiKey, onPin }: { pins: MapPin[]; apiKe
       attributionControl: { compact: true },
     });
     map.current.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    // The panel can change size (layout switches, list/map toggle): resize and re-fit to the pins.
+    const ro = new ResizeObserver(() => {
+      const m = map.current;
+      if (!m) return;
+      m.resize();
+      fit(m, pinsRef.current);
+    });
+    ro.observe(el.current);
     return () => {
+      ro.disconnect();
       map.current?.remove();
       map.current = null;
     };
@@ -55,11 +84,11 @@ export default function LiveMap({ pins, apiKey, onPin }: { pins: MapPin[]; apiKe
       wrap.appendChild(b);
       return new maplibregl.Marker({ element: wrap }).setLngLat([p.lng, p.lat]).addTo(m);
     });
-    if (pins.length === 1) m.jumpTo({ center: [pins[0].lng, pins[0].lat], zoom: 14 });
-    else if (pins.length > 1) {
-      const bounds = new maplibregl.LngLatBounds();
-      pins.forEach((p) => bounds.extend([p.lng, p.lat]));
-      m.fitBounds(bounds, { padding: 60, maxZoom: 14, duration: 0 });
+    // Re-fit only when the set of pins changes (not when the selection changes).
+    const key = pins.map((p) => `${p.id}:${p.lat},${p.lng}`).sort().join('|');
+    if (key !== fitKey.current) {
+      fitKey.current = key;
+      fit(m, pins);
     }
   }, [pins]);
 
