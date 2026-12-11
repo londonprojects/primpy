@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useUi } from '../context/UiContext';
 import { useAppointment } from '../hooks/useAppointment';
 import { useVenue } from '../hooks/useVenues';
+import { useReviewedAppointments } from '../hooks/useReviewedAppointments';
 import { BackLink, LoginGate, MapPlaceholder, Spinner } from '../components/ui';
 import { appointmentTreatmentIds, bookingRef, bookUrl, displayStatus, isUpcoming, STATUS_STYLE } from '../utils/booking';
 import { dayParts, money } from '../utils/format';
@@ -18,6 +19,7 @@ export default function BookingDetailPage() {
   const { appointment: a, loading } = useAppointment(user ? id : undefined);
   const { venue } = useVenue(a?.barberId);
   const [calMsg, setCalMsg] = useState('');
+  const { reviewed, loaded: reviewsLoaded } = useReviewedAppointments();
 
   if (authLoading || (user && loading)) return <Spinner />;
   if (!user)
@@ -26,7 +28,7 @@ export default function BookingDetailPage() {
         <LoginGate title="Your booking" text="Log in to see this booking." />
       </div>
     );
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
 
   const p = dayParts(a.date);
   const up = isUpcoming(a);
@@ -132,9 +134,31 @@ export default function BookingDetailPage() {
               </div>
             </>
           ) : (
-            <button className="btn btn-teal h50 btn-bold" style={{ fontSize: 15 }} onClick={() => navigate(`/venue/${a.barberId}`)}>
-              Book again
-            </button>
+            <>
+              {/* REVIEWS agent: ask for a review after the visit. */}
+              {reviewsLoaded && displayStatus(a) === 'completed' && !reviewed.includes(a.id) && (
+                <div className="card card-pad" style={{ background: 'var(--amber-soft)', borderColor: 'transparent' }}>
+                  <div style={{ fontWeight: 700 }}>How was your visit?</div>
+                  <div className="muted" style={{ fontSize: 14, margin: '2px 0 12px' }}>
+                    Your review helps others choose — it takes 30 seconds.
+                  </div>
+                  <button className="btn btn-amber btn-block h50 btn-bold" style={{ fontSize: 15 }} onClick={() => navigate(`/review/${a.id}`)}>
+                    Leave a review
+                  </button>
+                </div>
+              )}
+              {reviewsLoaded && reviewed.includes(a.id) && (
+                <div className="muted" style={{ fontSize: 14 }}>
+                  ✓ You reviewed this visit.{' '}
+                  <button className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => navigate(`/venue/${a.barberId}?tab=reviews`)}>
+                    See reviews
+                  </button>
+                </div>
+              )}
+              <button className="btn btn-teal h50 btn-bold" style={{ fontSize: 15 }} onClick={() => navigate(`/venue/${a.barberId}`)}>
+                Book again
+              </button>
+            </>
           )}
         </div>
       </div>

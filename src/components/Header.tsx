@@ -44,7 +44,7 @@ export default function Header() {
                     Dashboard
                   </button>
                 ) : (
-                  <button className="nav-link" onClick={() => navigate('/business/signup')}>
+                  <button className="nav-link" onClick={() => navigate('/for-business')}>
                     For business
                   </button>
                 )}

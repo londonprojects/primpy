@@ -6,6 +6,7 @@ import { useUserData } from '../context/UserDataContext';
 import { createAppointment } from '../services/appointments';
 import { PRIMPY_COMPANY_ID, openSpotSlotsService, spotCheckoutIds } from '../services/spotSlots';
 import FloatingBar, { BarSpacer } from '../components/FloatingBar';
+import TrustStrip, { freeCancelHours } from '../components/TrustStrip';
 import { LoginGate, Spinner } from '../components/ui';
 import { bookUrl, readBookingParams } from '../utils/booking';
 import { money, whenText } from '../utils/format';
@@ -31,7 +32,7 @@ export default function PayPage() {
   const items = useMemo(() => venue?.treatments.filter((t) => params.t.includes(t.id)) ?? [], [venue, params.t]);
 
   if (loading || authLoading) return <Spinner />;
-  if (!venue) return <NotFoundPage />;
+  if (!venue) return <NotFoundPage kind="venue" />;
   if (!items.length || !params.d || !params.time) return <Navigate to={bookUrl(venue.id, params)} replace />;
   if (!user)
     return (
@@ -121,11 +122,14 @@ export default function PayPage() {
           </div>
           <div className="sum-row muted"><span>Due at venue</span><span>{money(total)}</span></div>
           <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-            Free changes up to 24 hours before.{' '}
+            Free changes up to {freeCancelHours(venue)} hours before.{' '}
             <button className="btn-text" style={{ fontSize: 13, fontWeight: 700 }} onClick={() => navigate('/help')}>
               Cancellation policy
             </button>
           </div>
+        </div>
+        <div style={{ marginTop: 16 }}>
+          <TrustStrip venue={venue} />
         </div>
         {error && <div className="err">{error}</div>}
         <BarSpacer />

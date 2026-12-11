@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
 import BusinessNav from '../../components/BusinessNav';
 import { Spinner } from '../../components/ui';
-import { fetchVenueBookings, setAppointmentStatus } from '../../services/appointments';
+import { useVenueData } from '../../hooks/useVenueData';
+import { bizStatus, STATUS_LABEL } from '../../services/businessStats';
 import type { Appointment } from '../../types';
 import { money } from '../../utils/format';
 
@@ -13,29 +12,13 @@ function dayParts(dateStr: string): { d: string; m: string } {
 }
 
 export default function BusinessBookingsPage() {
-  const { user } = useAuth();
-  const [appts, setAppts] = useState<Appointment[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!user) return;
-    fetchVenueBookings(user.id)
-      .then(setAppts)
-      .catch((e) =>
-        setError(
-          e?.code === 'permission-denied'
-            ? 'Cannot read bookings — the backend rules may not grant venues read access.'
-            : e?.message ?? 'Could not load bookings',
-        ),
-      )
-      .finally(() => setLoading(false));
-  }, [user]);
+  // VENUETOOLS: shares the Calendar / Clients / Insights data so a status change shows everywhere.
+  const { data, loading, error, changeStatus } = useVenueData();
+  const appts = data?.appts ?? [];
 
   const change = async (id: string, status: Appointment['status']) => {
     try {
-      await setAppointmentStatus(id, status);
-      setAppts((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)));
+      await changeStatus(id, status);
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Could not update');
     }
@@ -46,7 +29,7 @@ export default function BusinessBookingsPage() {
       <BusinessNav />
       <h2 className="h-card" style={{ marginBottom: 14 }}>Incoming bookings</h2>
 
-      {loading ? (
+      {loading && !data ? (
         <Spinner />
       ) : error ? (
         <div className="banner-amber">{error}</div>
@@ -66,11 +49,13 @@ export default function BusinessBookingsPage() {
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontWeight: 700 }}>{a.serviceName}</div>
-                <div className="muted" style={{ fontSize: 14 }}>{a.time || 'Time TBC'}</div>
+                <div className="muted" style={{ fontSize: 14 }}>
+                  {a.time || 'Time TBC'} · {data?.profiles.get(a.userId)?.name ?? 'Customer'}
+                </div>
               </div>
-              <span className={`pill pill-${a.status}`}>{a.status}</span>
+              <span className={`pill pill-${bizStatus(a)}`}>{STATUS_LABEL[bizStatus(a)]}</span>
               <div style={{ fontWeight: 800, minWidth: 56, textAlign: 'right' }}>{a.price > 0 ? money(a.price) : ''}</div>
-              {a.status === 'scheduled' && (
+              {bizStatus(a) === 'scheduled' && (
                 <div className="row" style={{ gap: 6 }}>
                   <button className="btn btn-outline btn-sm h40" style={{ fontSize: 13 }} onClick={() => change(a.id, 'completed')}>
                     Complete

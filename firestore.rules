@@ -84,10 +84,77 @@ service cloud.firestore {
     }
 
     // --- Reviews (barber dashboard reads by barberId) ---
+    // [REVIEWS agent] Reviews are PUBLIC (owner-approved), Snip's included.
+    // A *verified* review has doc id == appointmentId == the author's own booking at that venue, made
+    // after the visit (status completed, or start time passed and not cancelled / no-show). One per
+    // booking because the id is the booking id. Once posted, the venue may only add or edit `reply`
+    // {text, at}; the author may delete it. Legacy (Snip) reviews keep their old create / venue
+    // update / delete behaviour, but cannot borrow a booking's id or pose as verified.
+    function reviewAppt(id) { return get(/databases/$(database)/documents/appointments/$(id)).data; }
+    function apptStart(a) {
+      let dp = a.date.split('-');
+      let tp = a.time.split(':');
+      return timestamp.date(int(dp[0]), int(dp[1]), int(dp[2]))
+        + duration.value(int(tp[0]) * 60 + int(tp[1]), 'm');
+    }
+    function apptVisited(a) {
+      return a.get('status', '') == 'completed'
+        || (a.get('status', 'scheduled') in ['scheduled', 'confirmed', 'rescheduled']
+          && apptDateOk(a) && apptTimeOk(a) && apptStart(a) < request.time);
+    }
+    function aspectOk(m, k) { return !(k in m) || (m[k] is int && m[k] >= 0 && m[k] <= 5); }
+    function reviewBodyOk(d) {
+      return d.rating is int && d.rating >= 1 && d.rating <= 5
+        && d.text is string && d.text.size() <= 2000
+        && strMax(d, 'authorName', 60) && strMax(d, 'treatment', 300) && strMax(d, 'barberName', 200)
+        && (!('aspects' in d) || (d.aspects is map
+          && d.aspects.keys().hasOnly(['clean', 'value', 'punct'])
+          && aspectOk(d.aspects, 'clean') && aspectOk(d.aspects, 'value') && aspectOk(d.aspects, 'punct')));
+    }
+    function isVerifiedReview(id, d) { return d.get('appointmentId', '') == id; }
+    function verifiedReviewCreateOk(id) {
+      let d = request.resource.data;
+      return request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && d.keys().hasAll(['barberId', 'customerId', 'appointmentId', 'rating', 'text', 'createdAt'])
+        && d.keys().hasOnly(['barberId', 'customerId', 'userId', 'appointmentId', 'rating', 'text', 'aspects',
+          'treatment', 'authorName', 'barberName', 'createdAt', 'source'])
+        && d.appointmentId == id
+        && d.customerId == request.auth.uid
+        && d.get('userId', request.auth.uid) == request.auth.uid
+        && d.get('source', 'primpy-web') == 'primpy-web'
+        && d.createdAt == request.time
+        && reviewBodyOk(d)
+        && exists(/databases/$(database)/documents/appointments/$(id))
+        && reviewAppt(id).customerId == request.auth.uid
+        && reviewAppt(id).barberId == d.barberId
+        && apptVisited(reviewAppt(id));
+    }
+    function legacyReviewCreateOk(id) {
+      let d = request.resource.data;
+      return d.get('appointmentId', '') != id
+        && d.get('source', '') != 'primpy-web'
+        && !('reply' in d)
+        && !exists(/databases/$(database)/documents/appointments/$(id));
+    }
+    function venueReplyOk() {
+      let d = request.resource.data;
+      return request.auth.uid == resource.data.barberId
+        && d.diff(resource.data).affectedKeys().hasOnly(['reply'])
+        && d.reply is map
+        && d.reply.keys().hasOnly(['text', 'at'])
+        && d.reply.text is string && d.reply.text.size() > 0 && d.reply.text.size() <= 1000
+        && d.reply.at == request.time;
+    }
     match /reviews/{reviewId} {
-      allow read: if signedIn() && resource.data.barberId == request.auth.uid;
-      allow create: if signedIn();
-      allow update, delete: if signedIn() && resource.data.barberId == request.auth.uid;
+      allow read: if true;
+      allow create: if signedIn() && (verifiedReviewCreateOk(reviewId) || legacyReviewCreateOk(reviewId));
+      allow update: if signedIn() && (isVerifiedReview(reviewId, resource.data)
+        ? venueReplyOk()
+        : resource.data.barberId == request.auth.uid
+          && request.resource.data.get('appointmentId', '') != reviewId);
+      allow delete: if signedIn() && (isVerifiedReview(reviewId, resource.data)
+        ? resource.data.customerId == request.auth.uid
+        : resource.data.barberId == request.auth.uid);
     }
 
     // --- Catalog (booking flow lists services / barbers) ---
@@ -143,6 +210,88 @@ service cloud.firestore {
         allow update, delete: if false;
       }
     }
+
+    // --- [SUPPLY agent] Venue supply: "tell us your favourite salon" + "claim your listing" ---
+    // Both are create-only for anyone (guests included), with every field validated. Nobody can
+    // read suggestions from a client (the team reads them in the console / Admin SDK). Claim
+    // requests are readable by Primpy admins only; approving/rejecting goes through the
+    // primpy_reviewVenueClaim function (Admin SDK), so no client may update or delete either.
+    function supplyEmailOk(v) {
+      return v is string && v.size() <= 254 && v.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$');
+    }
+    function supplyStr(d, k, min, max) { return d[k] is string && d[k].size() >= min && d[k].size() <= max; }
+    function supplyUidOk(d) {
+      return (request.auth == null && !('uid' in d)) || (request.auth != null && d.get('uid', '') == request.auth.uid);
+    }
+    function supplyIsAdmin() {
+      // A custom auth claim, not users/{uid}.role: that role is a venue role and owner-writable.
+      return signedIn() && request.auth.token.get('admin', false) == true;
+    }
+    match /venue_suggestions/{id} {
+      allow create: if request.resource.data.keys().hasAll(['citySlug', 'venueName', 'createdAt', 'source'])
+        && request.resource.data.keys().hasOnly(['citySlug', 'venueName', 'area', 'link', 'email', 'note', 'uid', 'createdAt', 'source'])
+        && request.resource.data.citySlug is string && request.resource.data.citySlug.matches('^[a-z-]{2,40}$')
+        && supplyStr(request.resource.data, 'venueName', 2, 120)
+        && strMax(request.resource.data, 'area', 100)
+        && strMax(request.resource.data, 'link', 300)
+        && strMax(request.resource.data, 'note', 500)
+        && (!('email' in request.resource.data) || supplyEmailOk(request.resource.data.email))
+        && supplyUidOk(request.resource.data)
+        && request.resource.data.source == 'primpy-web'
+        && request.resource.data.createdAt == request.time;
+      allow read, update, delete: if false;
+    }
+    match /venue_claim_requests/{id} {
+      allow create: if request.resource.data.keys().hasAll(['venueId', 'venueName', 'claimantName', 'claimantEmail', 'role', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['venueId', 'venueName', 'claimantName', 'claimantEmail', 'claimantPhone', 'role', 'message', 'uid', 'status', 'createdAt'])
+        && request.resource.data.venueId is string && request.resource.data.venueId.matches('^[A-Za-z0-9_-]{1,128}$')
+        && supplyStr(request.resource.data, 'venueName', 1, 200)
+        && supplyStr(request.resource.data, 'claimantName', 2, 120)
+        && supplyEmailOk(request.resource.data.claimantEmail)
+        && strMax(request.resource.data, 'claimantPhone', 40)
+        && strMax(request.resource.data, 'message', 1000)
+        && request.resource.data.role in ['owner', 'manager', 'staff']
+        && request.resource.data.status == 'pending'
+        && supplyUidOk(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        // Only for a live imported listing that nobody has claimed yet.
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.venueId))
+        && get(/databases/$(database)/documents/users/$(request.resource.data.venueId)).data.get('role', '') == 'barber'
+        && get(/databases/$(database)/documents/users/$(request.resource.data.venueId)).data.get('listingCreatedVia', '') == 'primpy_upsertVenueListing'
+        && get(/databases/$(database)/documents/users/$(request.resource.data.venueId)).data.get('claimed', false) != true;
+      allow read: if supplyIsAdmin();
+      allow update, delete: if false;
+    }
+    // --- end SUPPLY ---
+
+    // --- [LOYALTY agent] Primpy Rewards points + Refer a friend credit ---
+    // Written ONLY by Primpy Cloud Functions (Admin SDK, functions/loyalty.js). Customers may read their
+    // own ledger entries and their own summary; no client can create, change or delete any of them.
+    // The summary is its own doc (not a `users` field) because every signed-in user can read `users`.
+    match /loyalty_ledger/{entryId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+    match /loyalty_accounts/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+    // loyalty_referral_codes/{code} and loyalty_referrals/{referredUid}: server only (default deny below).
+    // --- end LOYALTY ---
+
+    // --- [APP agent] Push notification devices + opt-ins (private: users/{uid} is readable by any signed-in user) ---
+    // users/{uid}/private/push = { pushTokens: { [id]: { token, platform, updatedAt } }, marketingPush: bool }.
+    // Owner-only; the reminder / offer functions read it with the Admin SDK and prune dead tokens.
+    match /users/{userId}/private/push {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly(['pushTokens', 'marketingPush'])
+        && (!('marketingPush' in request.resource.data) || request.resource.data.marketingPush is bool)
+        && (!('pushTokens' in request.resource.data)
+            || (request.resource.data.pushTokens is map && request.resource.data.pushTokens.size() <= 20));
+    }
+    // primpyPushLog/{id} (last-minute offer send log): server only (default deny below).
+    // --- end APP ---
 
     // Deny everything else by default.
     match /{document=**} {

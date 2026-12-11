@@ -4,6 +4,7 @@
  * JavaScript see each public page's content; React replaces that markup when it mounts.
  */
 import { categories } from './categories';
+import { cities } from './cities';
 
 export const ORIGIN = 'https://primpy.app';
 export const SITE_NAME = 'Primpy';
@@ -17,6 +18,21 @@ export const BUSINESS_SIGNUP = {
   h1: 'List your venue on Primpy',
   intro: 'Create a business account to manage your treatments and take bookings.',
 };
+
+/** /for-business landing (SUPPLY). Pricing is placeholder copy for the owner to confirm. */
+export const FOR_BUSINESS = {
+  h1: 'Fill your chair, keep your clients',
+  intro:
+    'Primpy brings new clients to salons, barbers and spas. No sign-up or monthly fee, nothing on pay-at-venue bookings, and you keep 85% of card bookings.',
+  /** TODO(owner-pricing): PLACEHOLDER — confirm the real price before launch. Do not publish as-is. */
+  pricingPlaceholder: '[PRICE TO CONFIRM] Free to list. Pay-at-venue bookings: no fee. Card bookings: you keep 85% (Primpy keeps 15%; confirm how card processing fees are split). No extra charge for new clients.',
+};
+
+/** /city/:slug landing copy (SUPPLY). */
+export const cityLanding = (name: string) => ({
+  h1: `Beauty & wellness in ${name}`,
+  intro: `Book hair, nails, massage, facials and spa treatments in ${name}. See real availability and book in two taps.`,
+});
 
 export interface PageSeo {
   title: string;
@@ -45,6 +61,25 @@ export const PAGE_SEO: Record<string, PageSeo> = {
       },
     ]),
   ),
+  // --- SUPPLY: city landings + for-business ---
+  ...Object.fromEntries(
+    cities.map((c) => [
+      `/city/${c.slug}`,
+      {
+        title: `Book beauty & wellness in ${c.name} — Primpy`,
+        description: `Book hair, nails, massage, facials and spa treatments in ${c.name}. Browse ${c.name} salons, see real availability and book in two taps.`,
+        ...cityLanding(c.name),
+      },
+    ]),
+  ),
+  '/for-business': {
+    title: 'Primpy for business — list your salon free, keep 85% of card bookings',
+    description:
+      'List your salon, barbershop or spa on Primpy free. No fee on pay-at-venue bookings, keep 85% of card bookings, no extra charge for new clients.',
+    h1: FOR_BUSINESS.h1,
+    intro: FOR_BUSINESS.intro,
+  },
+  // --- end SUPPLY ---
   '/business/signup': {
     title: 'List your venue on Primpy — for business',
     description:

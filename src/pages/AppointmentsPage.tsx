@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useUi } from '../context/UiContext';
 import { useUserData } from '../context/UserDataContext';
 import { useVenues } from '../hooks/useVenues';
-import { reviewedAppointmentIds } from '../services/stubs';
+import { useReviewedAppointments } from '../hooks/useReviewedAppointments';
 import type { Appointment, Venue } from '../types';
 import { Empty, ErrorCard, LoginGate, Segmented, Spinner } from '../components/ui';
 import { appointmentTreatmentIds, bookUrl, displayStatus, isUpcoming, STATUS_STYLE } from '../utils/booking';
@@ -21,7 +21,7 @@ export default function AppointmentsPage() {
   const venueMap = useMemo(() => new Map(venues.map((v) => [v.id, v])), [venues]);
   const up = bookings.filter(isUpcoming).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   const past = bookings.filter((b) => !isUpcoming(b));
-  const reviewed = user ? reviewedAppointmentIds(user.id) : [];
+  const { reviewed, loaded: reviewsLoaded } = useReviewedAppointments();
 
   if (authLoading) return <Spinner />;
   if (!user)
@@ -59,7 +59,7 @@ export default function AppointmentsPage() {
               <Ticket
                 key={a.id}
                 a={a}
-                canReview={displayStatus(a) === 'completed' && !reviewed.includes(a.id)}
+                canReview={reviewsLoaded && displayStatus(a) === 'completed' && !reviewed.includes(a.id)}
                 onResched={() => resched(a)}
                 onCancel={() => openCancel(a)}
               />

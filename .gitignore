@@ -7,3 +7,6 @@ dist-ssr
 .env.local
 .DS_Store
 .wrangler/
+
+# Firebase emulator logs
+*-debug.log

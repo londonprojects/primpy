@@ -2,17 +2,20 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVenue } from '../hooks/useVenues';
-import { fetchVenueReviews } from '../services/stubs';
+import VenueReviews from '../components/VenueReviews';
+import TrustStrip from '../components/TrustStrip';
+import PointsHint from '../components/PointsHint';
 import { PRIMPY_COMPANY_ID, isSpotBookable, openSpotSlotsService, spotCheckoutIds } from '../services/spotSlots';
 import { useUserData } from '../context/UserDataContext';
-import type { Review, Treatment, Venue } from '../types';
+import type { Treatment, Venue } from '../types';
 import { ratingText } from '../components/VenueCards';
 import FloatingBar, { BarSpacer } from '../components/FloatingBar';
 import Gallery from '../components/Gallery';
 import { MapPlaceholder, Spinner } from '../components/ui';
 import { MAPTILER_KEY, MapView } from '../components/MapView';
-import { CLOSING_TIME } from '../config/slots';
-import { bookUrl, isClosed } from '../utils/booking';
+import { hoursOn, weekHours } from '../utils/hours';
+import ClaimListingLink from '../components/ClaimListingLink';
+import { bookUrl } from '../utils/booking';
 import { fmtDur, money, todayISO } from '../utils/format';
 import NotFoundPage from './NotFoundPage';
 
@@ -23,7 +26,6 @@ const TABS: [Tab, string][] = [
   ['about', 'About'],
   ['map', 'Location'],
 ];
-const AVATARS = ['#ffd98a', '#bfe3de', '#f6c9bd', '#d8dcf5'];
 
 /** Live height of the sticky site header, so the section tabs and sidebar stick just below it. */
 function useHeaderHeight(): number {
@@ -46,7 +48,8 @@ export default function VenuePage() {
   const navigate = useNavigate();
   const { venue, loading, error } = useVenue(id);
   const { isSaved, toggleSaved } = useUserData();
-  const [tab, setTab] = useState<Tab>('treat');
+  // REVIEWS agent: ?tab=reviews (from "See reviews" links) opens that tab.
+  const [tab, setTab] = useState<Tab>(() => (sp.get('tab') === 'reviews' ? 'reviews' : 'treat'));
   const [galOpen, setGalOpen] = useState(false);
   const [spotBooked, setSpotBooked] = useState(false);
   const headerH = useHeaderHeight();
@@ -93,13 +96,14 @@ export default function VenuePage() {
         </div>
       </div>
     );
-  if (!venue) return <NotFoundPage />;
+  if (!venue) return <NotFoundPage kind="venue" />;
 
   const items = venue.treatments.filter((t) => sel.includes(t.id));
   const total = items.reduce((a, t) => a + t.price, 0);
   const dur = items.reduce((a, t) => a + t.duration, 0);
   const saved = isSaved(venue.id);
-  const closedToday = isClosed(todayISO());
+  const today = hoursOn(venue, todayISO());
+  const closedToday = today.closed;
   // Every chosen treatment bookable on Spot Slots: one card checkout where each gets its own day and time.
   const checkoutIds = spotCompany ? spotCheckoutIds(items) : null;
 
@@ -153,7 +157,7 @@ export default function VenuePage() {
               </span>
               <span className={`hero-pill hero-pill-dark${closedToday ? ' closed' : ''}`}>
                 <i aria-hidden="true" />
-                {closedToday ? 'Closed today' : `Open today · until ${CLOSING_TIME}`}
+                {closedToday ? 'Closed today' : `Open today · until ${today.close}`}
               </span>
             </div>
             <h1 className="h-venue">
@@ -190,8 +194,9 @@ export default function VenuePage() {
               </button>
             </div>
           )}
+          {tab === 'treat' && !venue.example && <TrustStrip venue={venue} compact />}
           {tab === 'treat' && <Treatments venue={venue} sel={sel} spotCompany={spotCompany} onToggle={toggle} onBookService={bookService} />}
-          {tab === 'reviews' && <Reviews venue={venue} />}
+          {tab === 'reviews' && <VenueReviews venue={venue} />}
           {tab === 'about' && <About venue={venue} />}
           {tab === 'map' &&
             (MAPTILER_KEY && venue.coordinate ? (
@@ -240,6 +245,8 @@ export default function VenuePage() {
                     <span>Total</span>
                     <span>{money(total)}</span>
                   </div>
+                  {/* LOYALTY (mounted by REVIEWS): card checkout pays the whole total online. */}
+                  {!venue.example && <PointsHint amount={total} prepaid={!!checkoutIds} prepaidAmount={total} style={{ marginTop: 8 }} />}
                 </div>
               </>
             )}
@@ -247,11 +254,15 @@ export default function VenuePage() {
               {ctaText}
             </button>
             {venue.example && <div className="vsum-note">Example venue — not bookable</div>}
+            {!venue.example && <TrustStrip venue={venue} />}
             <ul className="vfacts">
               <li>
                 <span className="k" style={{ color: 'var(--amber)' }}>★</span>
                 <span>
-                  <strong>{ratingText(venue)}</strong> <span className="muted">· {venue.totalReviews} reviews</span>
+                  <strong>{ratingText(venue)}</strong>{' '}
+                  <button type="button" className="btn-text muted" style={{ fontSize: 14 }} onClick={() => setTab('reviews')}>
+                    · {venue.totalReviews} reviews
+                  </button>
                 </span>
               </li>
               <li>
@@ -260,7 +271,7 @@ export default function VenuePage() {
               </li>
               <li>
                 <span className="k">◷</span>
-                <span>{closedToday ? 'Closed today' : `Open today · 9:00 – ${CLOSING_TIME}`}</span>
+                <span>{closedToday ? 'Closed today' : `Open today · ${today.open} – ${today.close}`}</span>
               </li>
             </ul>
           </div>
@@ -354,86 +365,6 @@ function Treatments({
   );
 }
 
-function relTime(iso: string): string {
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-  if (days < 1) return 'Today';
-  if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
-  if (days < 30) return `${Math.floor(days / 7)} week${days < 14 ? '' : 's'} ago`;
-  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
-function Reviews({ venue }: { venue: Venue }) {
-  const reviews: Review[] = useMemo(() => fetchVenueReviews(venue.id), [venue.id]);
-  const n = reviews.length;
-  const dist = [5, 4, 3, 2, 1].map((stars) => ({
-    stars,
-    pct: n ? Math.round((reviews.filter((r) => r.rating === stars).length / n) * 100) : 0,
-  }));
-  const avg = (k: keyof Review['aspects']) => {
-    const xs = reviews.map((r) => r.aspects[k]).filter((x) => x > 0);
-    return xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : '–';
-  };
-
-  return (
-    <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-      <div className="card" style={{ flex: '1 1 260px', maxWidth: 340, padding: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-          <span className="display" style={{ fontWeight: 800, fontSize: 56, letterSpacing: '-.03em', lineHeight: 1 }}>
-            {ratingText(venue)}
-          </span>
-          <span className="muted" style={{ fontSize: 15 }}>{venue.totalReviews} reviews</span>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 18 }}>
-          {dist.map((d) => (
-            <div key={d.stars} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 14 }}>
-              <span style={{ width: 28, fontWeight: 700 }}>{d.stars}★</span>
-              <div style={{ flex: 1, height: 8, borderRadius: 999, background: 'var(--surface)', overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${d.pct}%`, background: 'var(--amber)', borderRadius: 999 }} />
-              </div>
-              <span className="muted" style={{ width: 36, textAlign: 'right' }}>{d.pct}%</span>
-            </div>
-          ))}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 20, paddingTop: 18, borderTop: '1px solid var(--hair)' }}>
-          {(
-            [
-              ['Cleanliness', 'clean'],
-              ['Value', 'value'],
-              ['Punctuality', 'punct'],
-            ] as const
-          ).map(([label, k]) => (
-            <div key={k} className="sum-row" style={{ fontSize: 14 }}>
-              <span className="muted">{label}</span>
-              <span style={{ fontWeight: 700 }}>{avg(k)}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div style={{ flex: '1 1 420px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        {n === 0 && <p className="muted" style={{ margin: 0, fontSize: 15 }}>Written reviews will appear here after people visit.</p>}
-        {reviews.map((r, i) => (
-          <div key={r.id} style={{ padding: '20px 0', borderBottom: '1px solid var(--line)', display: 'flex', gap: 14 }}>
-            <span style={{ flex: '0 0 auto', width: 42, height: 42, borderRadius: '50%', background: AVATARS[i % 4], fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              {r.authorName[0]}
-            </span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="between" style={{ gap: 10 }}>
-                <span style={{ fontWeight: 700 }}>{r.authorName}</span>
-                <span className="muted" style={{ fontSize: 13 }}>{relTime(r.createdAt)}</span>
-              </div>
-              <div style={{ fontSize: 13, marginTop: 2 }}>
-                <span style={{ color: 'var(--amber)', letterSpacing: 1 }}>{'★★★★★'.slice(0, r.rating) + '☆☆☆☆☆'.slice(0, 5 - r.rating)}</span>{' '}
-                <span className="muted">· {r.treatment}</span>
-              </div>
-              {r.text && <p style={{ margin: '8px 0 0', fontSize: 15, lineHeight: 1.5, textWrap: 'pretty' }}>{r.text}</p>}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function About({ venue }: { venue: Venue }) {
   return (
     <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
@@ -442,14 +373,19 @@ function About({ venue }: { venue: Venue }) {
       </p>
       <div className="card" style={{ flex: '1 1 280px', padding: 20, borderRadius: 20 }}>
         <div style={{ fontWeight: 700, marginBottom: 10 }}>Opening hours</div>
-        <div className="sum-row" style={{ padding: '8px 0', borderBottom: '1px solid var(--hair)', fontSize: 15 }}>
-          <span>Mon – Sat</span>
-          <span>9:00 – {CLOSING_TIME}</span>
-        </div>
-        <div className="sum-row muted" style={{ padding: '8px 0', fontSize: 15 }}>
-          <span>Sunday</span>
-          <span>Closed</span>
-        </div>
+        {weekHours(venue).map((h, i, all) => (
+          <div
+            key={h.day}
+            className={`sum-row${h.closed ? ' muted' : ''}`}
+            style={{ padding: '8px 0', borderBottom: i < all.length - 1 ? '1px solid var(--hair)' : 0, fontSize: 15 }}
+          >
+            <span>{h.label}</span>
+            <span>{h.closed ? 'Closed' : `${h.open} – ${h.close}`}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{ flex: '1 1 100%' }}>
+        <ClaimListingLink venue={venue} />
       </div>
     </div>
   );

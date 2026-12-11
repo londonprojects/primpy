@@ -10,6 +10,7 @@ import { authReady, db } from '../firebase';
 import { EXAMPLE_VENUE_DOCS } from './exampleVenues';
 import type { Treatment, Venue } from '../types';
 import { categories, categoriesForText, categoryById } from '../config/categories';
+import { cityForVenueDoc, DEFAULT_CITY_SLUG } from '../config/cities';
 
 const DEFAULT_IMAGE =
   'https://images.unsplash.com/photo-1521590832167-7bcbfaa6381f?w=800&q=70';
@@ -141,7 +142,37 @@ export function mapVenue(id: string, d: Record<string, unknown>): Venue {
     coordinate: lat != null && lng != null ? { latitude: lat, longitude: lng } : undefined,
     spotSlotsCompanyId: str(d.spotSlotsCompanyId) || str(d.spotSlotsCompany) || undefined,
     spotSlotsTourId: str(d.spotSlotsTourId) || str(d.spotSlotsTour) || undefined,
+    citySlug: cityForVenueDoc(d).slug,
+    claimable: isClaimableListing(d) || undefined,
+    // REVIEWS agent: venue's own free-cancellation window, if set (else the site default).
+    cancellationHours: cancellationHours(d),
+    openingHours: openingHours(d),
   };
+}
+
+function openingHours(d: Record<string, unknown>): Venue['openingHours'] {
+  const raw = d.openingHours;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: NonNullable<Venue['openingHours']> = {};
+  for (const k of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === 'string') out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** REVIEWS agent: `cancellationHours` (or `freeCancellationHours`) on the venue doc, 0–168h. */
+function cancellationHours(d: Record<string, unknown>): number | undefined {
+  const h = num(d.cancellationHours) ?? num(d.freeCancellationHours);
+  return h != null && h >= 0 && h <= 168 ? Math.round(h) : undefined;
+}
+
+/**
+ * A venue created by the listing API (`primpy_upsertVenueListing`, see functions/venueListingApi.js)
+ * that no owner has claimed yet. Such docs have no Firebase Auth user behind them.
+ */
+export function isClaimableListing(d: Record<string, unknown>): boolean {
+  return d.listingCreatedVia === 'primpy_upsertVenueListing' && d.claimed !== true && !d.claimedBy && d.role === 'barber';
 }
 
 /** Cheapest non-zero treatment price, or 0. */
@@ -150,11 +181,37 @@ export function fromPrice(v: Venue): number {
   return prices.length ? Math.min(...prices) : 0;
 }
 
+/** The built-in examples. They are all London venues and only ever appear in London. */
 function exampleVenues(): Venue[] {
   return EXAMPLE_VENUE_DOCS.map(({ id, doc: d }) => {
     const v = mapVenue(id, d);
-    return { ...v, photos: [v.image], example: true };
+    return { ...v, photos: [v.image], example: true, citySlug: DEFAULT_CITY_SLUG, claimable: undefined };
   });
+}
+
+/** Examples fill London (after the real venues) until London has this many real venues. */
+export const EXAMPLES_UNTIL_REAL = 5;
+
+/** Real venues plus, while London has fewer than 5 real venues, the London examples. */
+export function withExamples(real: Venue[]): Venue[] {
+  const realLondon = real.filter((v) => (v.citySlug ?? DEFAULT_CITY_SLUG) === DEFAULT_CITY_SLUG).length;
+  return realLondon >= EXAMPLES_UNTIL_REAL ? real : [...real, ...exampleVenues()];
+}
+
+/** Venues in one city (venues with no city count as London). */
+export function venuesInCity(venues: Venue[], citySlug: string): Venue[] {
+  return venues.filter((v) => (v.citySlug ?? DEFAULT_CITY_SLUG) === citySlug);
+}
+
+/** Number of real (non-example) venues per city slug. */
+export function realVenueCounts(venues: Venue[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const v of venues) {
+    if (v.example) continue;
+    const c = v.citySlug ?? DEFAULT_CITY_SLUG;
+    out[c] = (out[c] ?? 0) + 1;
+  }
+  return out;
 }
 
 let venuesCache: Promise<Venue[]> | null = null;
@@ -192,8 +249,8 @@ export function fetchVenues(force = false): Promise<Venue[]> {
           .map((docSnap) => mapVenue(docSnap.id, docSnap.data() as Record<string, unknown>))
           .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name)),
       )
-      // Examples fill in (after real venues) until there are 5 real ones.
-      .then((real) => (real.length >= 5 ? real : [...real, ...exampleVenues()]))
+      // Examples fill in London (after real venues) until London has 5 real ones; never elsewhere.
+      .then(withExamples)
       .catch((e) => {
         venuesCache = null;
         // In development (often without Firebase config) keep the app browsable with the examples.
@@ -204,13 +261,18 @@ export function fetchVenues(force = false): Promise<Venue[]> {
   return venuesCache;
 }
 
-export async function fetchVenue(id: string): Promise<Venue | null> {
+export async function fetchVenue(id: string, hops = 0): Promise<Venue | null> {
   if (id.startsWith('example-')) return exampleVenues().find((v) => v.id === id) ?? null;
   await authReady();
   const ref = doc(db, 'users', id);
   const snap = await getDoc(ref);
   if (!snap.exists()) return null;
   const data = snap.data() as Record<string, unknown>;
+  // A listing that its owner has claimed now lives on the owner's own doc: follow it once, so
+  // links to the imported listing keep working (see functions/venueClaims.js).
+  if (data.listingStatus === 'claimed' && typeof data.claimedBy === 'string' && data.claimedBy && data.claimedBy !== id && hops < 2) {
+    return fetchVenue(data.claimedBy, hops + 1);
+  }
   if (data.role !== 'barber' && data.role !== 'admin') return null;
   if (isHiddenListing(data)) return null;
   return mapVenue(snap.id, data);

@@ -2,8 +2,13 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 const tabs = [
+  { to: '/business/calendar', label: 'Calendar' },
   { to: '/business/bookings', label: 'Bookings' },
+  { to: '/business/clients', label: 'Clients' },
+  { to: '/business/insights', label: 'Insights' },
+  { to: '/business/reviews', label: 'Reviews' },
   { to: '/business/treatments', label: 'Treatments' },
+  { to: '/business/hours', label: 'Hours' },
   { to: '/business/payouts', label: 'Payouts' },
   { to: '/business/profile', label: 'Venue profile' },
 ];

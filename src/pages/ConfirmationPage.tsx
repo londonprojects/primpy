@@ -4,6 +4,7 @@ import { useAppointment } from '../hooks/useAppointment';
 import { Spinner } from '../components/ui';
 import { dayParts, money } from '../utils/format';
 import NotFoundPage from './NotFoundPage';
+import PushOptIn from '../pwa/PushOptIn';
 
 export default function ConfirmationPage() {
   const { id } = useParams<{ id: string }>();
@@ -13,7 +14,7 @@ export default function ConfirmationPage() {
   const { appointment: a, loading } = useAppointment(id);
 
   if (loading) return <Spinner />;
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
   const p = dayParts(a.date);
 
   return (
@@ -36,6 +37,7 @@ export default function ConfirmationPage() {
           {a.serviceName} · {money(a.price)} · confirmation sent to {user?.email}
         </div>
       </div>
+      {user && <PushOptIn uid={user.id} />}
       <div className="row" style={{ gap: 10, marginTop: 20 }}>
         <button className="btn btn-ink h54" style={{ flex: '1 1 200px' }} onClick={() => navigate(`/booking/${a.id}`)}>
           View booking

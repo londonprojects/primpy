@@ -15,7 +15,7 @@ import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https'
 import { defineSecret } from 'firebase-functions/params'
 import { bookingEmails, changeKind, alertKey } from './emails.js'
 import { sendEmail } from './send.js'
-import { busyRanges, parseBusyRequest } from './availability.js'
+import { busyRanges, parseBusyRequest, venueBlockedRanges } from './availability.js' // VENUETOOLS: + venueBlockedRanges
 import { BookingError, checkSlot, clashes, lockId, paymentFields, resolveTreatments } from './booking.js'
 import {
   MAX_BODY_BYTES,
@@ -131,7 +131,9 @@ export const primpy_busySlots = onCall({ region: 'europe-west2' }, async (req) =
     .where('barberId', '==', input.venueId)
     .where('date', '==', input.date)
     .get()
-  return { busy: busyRanges(snap.docs.map((d) => ({ id: d.id, data: d.data() })), input.ignoreId) }
+  // VENUETOOLS: closed hours and time off count as busy too.
+  const blocked = venueBlockedRanges(venue.data(), input.date)
+  return { busy: busyRanges(snap.docs.map((d) => ({ id: d.id, data: d.data() })), input.ignoreId, blocked) }
 })
 
 /* ---------- Bookings: created and moved server-side so two people can't take one slot ---------- */
@@ -149,13 +151,13 @@ function signedInCustomer(req) {
 const asHttps = (e) => (e instanceof BookingError ? new HttpsError(e.code, e.message) : e)
 
 /** Busy ranges for venue+date inside a transaction, after taking the venue-day lock. */
-async function lockAndReadBusy(tx, venueId, date, ignoreId) {
+async function lockAndReadBusy(tx, venueId, date, ignoreId, blocked = []) { // VENUETOOLS: + blocked (hours / time off)
   const lockRef = db.collection(LOCKS).doc(lockId(venueId, date))
   await tx.get(lockRef)
   const snap = await tx.get(db.collection('appointments').where('barberId', '==', venueId).where('date', '==', date))
   // Writing the lock makes concurrent transactions on the same venue-day conflict and retry.
   tx.set(lockRef, { touchedAt: FieldValue.serverTimestamp() })
-  return busyRanges(snap.docs.map((d) => ({ id: d.id, data: d.data() })), ignoreId)
+  return busyRanges(snap.docs.map((d) => ({ id: d.id, data: d.data() })), ignoreId, blocked)
 }
 
 const TAKEN = 'Sorry — that time was just booked. Please pick another.'
@@ -176,7 +178,7 @@ export const primpy_createBooking = onCall({ region: 'europe-west2' }, async (re
     const items = resolveTreatments(venue, d.treatmentIds)
     const ref = db.collection('appointments').doc()
     await db.runTransaction(async (tx) => {
-      const busy = await lockAndReadBusy(tx, venueId, d.date)
+      const busy = await lockAndReadBusy(tx, venueId, d.date, null, venueBlockedRanges(venue, d.date)) // VENUETOOLS
       if (clashes(busy, d.time, items.duration)) throw new BookingError('already-exists', TAKEN)
       tx.create(ref, {
         customerId: uid,
@@ -212,10 +214,12 @@ export const primpy_rescheduleBooking = onCall({ region: 'europe-west2' }, async
     if (appt.source !== 'primpy-web') throw new BookingError('failed-precondition', 'Change this booking in Snip.')
     if (appt.status !== 'scheduled' && appt.status !== 'confirmed') throw new BookingError('failed-precondition', 'This booking can’t be moved.')
     const duration = typeof appt.duration === 'number' && appt.duration > 0 ? appt.duration : 30
+    // VENUETOOLS: the venue's closed hours / time off block a move too.
+    const blocked = venueBlockedRanges((await db.doc(`users/${appt.barberId}`).get()).data(), d.date)
     await db.runTransaction(async (tx) => {
       // Firestore transactions must finish every read before the first write (the lock).
       const now = (await tx.get(ref)).data()
-      const busy = await lockAndReadBusy(tx, appt.barberId, d.date, ref.id)
+      const busy = await lockAndReadBusy(tx, appt.barberId, d.date, ref.id, blocked)
       if (now.status !== appt.status) throw new BookingError('failed-precondition', 'This booking just changed. Refresh and try again.')
       if (clashes(busy, d.time, duration)) throw new BookingError('already-exists', TAKEN)
       tx.update(ref, { date: d.date, time: d.time, rescheduledAt: new Date().toISOString() })
@@ -803,3 +807,386 @@ export const primpy_spotSlotsWebhook = onRequest(
     })
   },
 )
+
+/* ---------- SUPPLY agent: claim an imported listing (see venueClaims.js) ---------- */
+// ESM imports are hoisted, so they can live in this block.
+import {
+  CLAIM_REQUESTS,
+  OWNER_CLAIM_FIELDS,
+  buildApproval,
+  buildListingClaimedPatch,
+  buildRejection,
+  claimLinkEmail,
+  claimUrl,
+  listedClaimState,
+  parseClaimInput,
+  parseReviewInput,
+  reviewState,
+} from './venueClaims.js'
+
+/**
+ * Admin-only: approve (issue + email a claim link) or reject a `venue_claim_requests` doc.
+ * Returns { status, claimUrl?, expiresAt?, emailed? } so the admin can also send the link by hand.
+ */
+export const primpy_reviewVenueClaim = onCall({ region: 'europe-west2', secrets: [RESEND_API_KEY] }, async (req) => {
+  signedInCustomer(req)
+  // Only a Firebase Auth custom claim counts: `role: 'admin'` on users/{uid} is a venue role and is
+  // owner-writable, so it must never grant team powers. Set the claim with the Admin SDK:
+  //   getAuth().setCustomUserClaims(uid, { admin: true })
+  if (req.auth?.token?.admin !== true) {
+    throw new HttpsError('permission-denied', 'Only Primpy admins can review claim requests.')
+  }
+  const input = parseReviewInput(req.data)
+  if (!input.ok) throw new HttpsError('invalid-argument', input.message)
+  const { requestId, decision, note } = input.value
+
+  const reqRef = db.collection(CLAIM_REQUESTS).doc(requestId)
+  const reqSnap = await reqRef.get()
+  const request = reqSnap.exists ? reqSnap.data() : null
+  const venueId = typeof request?.venueId === 'string' && !request.venueId.includes('/') ? request.venueId : ''
+  const venueRef = venueId ? db.doc(`users/${venueId}`) : null
+  const venueSnap = venueRef ? await venueRef.get() : null
+  const venue = venueSnap?.exists ? venueSnap.data() : null
+
+  const state = reviewState(request, venue, decision)
+  if (!state.ok) throw new HttpsError(state.code, state.message)
+
+  if (decision === 'reject') {
+    await reqRef.set(buildRejection({ reviewerUid: uid, note }), { merge: true })
+    return { status: 'rejected' }
+  }
+
+  const rawToken = generatePreviewToken()
+  const { venuePatch, requestPatch, expiresAt } = buildApproval({ requestId, rawToken, reviewerUid: uid, note })
+  await venueRef.set(venuePatch, { merge: true })
+  await reqRef.set(requestPatch, { merge: true })
+
+  const url = claimUrl(SITE_URL, venueId, rawToken)
+  let emailed = false
+  try {
+    const mail = claimLinkEmail({ venueName: venue.shopName || request.venueName, claimantName: request.claimantName, url, expiresAt })
+    const sent = await sendEmail({
+      apiKey: RESEND_API_KEY.value(),
+      from: EMAIL_FROM,
+      idempotencyKey: `primpy-claim-${requestId}-${venuePatch.ownerClaimTokenHash.slice(0, 16)}`,
+      to: request.claimantEmail,
+      ...mail,
+    })
+    emailed = !sent?.skipped
+  } catch (err) {
+    console.error(`[primpy] claim link email failed for ${requestId}`, err)
+  }
+  return { status: 'approved', claimUrl: url, expiresAt, emailed }
+})
+
+/**
+ * Claimant: move an approved imported listing onto the signed-in user's own `users/{uid}` doc.
+ * The user must be signed in with the email given in the claim request.
+ */
+export const primpy_claimListedVenue = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  const email = typeof req.auth?.token?.email === 'string' ? req.auth.token.email : ''
+  const input = parseClaimInput(req.data)
+  if (!input.ok) throw new HttpsError('invalid-argument', input.message)
+  const { venueId, token } = input.value
+  if (venueId === uid) throw new HttpsError('failed-precondition', 'You already manage this venue.')
+
+  const listingRef = db.doc(`users/${venueId}`)
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+
+  const result = await db.runTransaction(async (tx) => {
+    const [listingSnap, userSnap] = await Promise.all([tx.get(listingRef), tx.get(userRef)])
+    const listing = listingSnap.exists ? listingSnap.data() : null
+    const requestId = typeof listing?.ownerClaimRequestId === 'string' ? listing.ownerClaimRequestId : ''
+    const reqRef = requestId && !requestId.includes('/') ? db.collection(CLAIM_REQUESTS).doc(requestId) : null
+    const reqSnap = reqRef ? await tx.get(reqRef) : null
+    const request = reqSnap?.exists ? reqSnap.data() : null
+
+    const state = listedClaimState(venueId, listing, request, token, { uid, email })
+    if (!state.ok) {
+      if (state.reason === 'already-yours') return { venueId: uid, shopName: String(listing?.shopName || 'Your venue'), already: true }
+      // Never 'not-found' from a callable here (the web app reads it as "not deployed").
+      throw new HttpsError(state.reason === 'wrong-account' ? 'permission-denied' : 'failed-precondition', state.message)
+    }
+
+    const userData = userSnap.exists ? userSnap.data() : {}
+    if (
+      ['barber', 'admin'].includes(userData?.role) &&
+      Array.isArray(userData?.barberServices) &&
+      userData.barberServices.length > 0
+    ) {
+      throw new HttpsError(
+        'failed-precondition',
+        `This account already manages "${userData.shopName || 'another venue'}". Sign up with a new account to claim "${listing.shopName || 'this venue'}".`,
+      )
+    }
+
+    const patch = { ...buildClaimedProfilePatch(listing, venueId, userData, nowIso), claimedFromListingId: venueId }
+    tx.set(userRef, patch, { merge: true })
+    const listingPatch = buildListingClaimedPatch(uid, nowIso)
+    for (const f of OWNER_CLAIM_FIELDS) listingPatch[f] = FieldValue.delete()
+    tx.set(listingRef, listingPatch, { merge: true })
+    tx.set(reqRef, { status: 'claimed', claimedAt: nowIso, claimedBy: uid }, { merge: true })
+    return { venueId: uid, shopName: String(patch.shopName || 'Your venue'), already: false }
+  })
+
+  // Bookings made against the imported listing follow it to the owner's account (best effort).
+  if (!result.already) {
+    try {
+      const appts = await db.collection('appointments').where('barberId', '==', venueId).limit(450).get()
+      if (!appts.empty) {
+        const batch = db.batch()
+        appts.docs.forEach((d) => batch.update(d.ref, { barberId: uid }))
+        await batch.commit()
+      }
+    } catch (err) {
+      console.error(`[primpy] moving bookings from ${venueId} to ${uid} failed`, err)
+    }
+  }
+  return result
+})
+/* ---------- end SUPPLY ---------- */
+
+/* ---------- LOYALTY (agent LOYALTY): Primpy Rewards points + Refer a friend credit ----------
+ * Logic in loyalty.js. Ledger/summary docs are written only here (Admin SDK).
+ * Redemption is not built: see redeemReward() in loyalty.js, TODO(spotslots-voucher). */
+import { onDocumentWritten as loyaltyOnWritten } from 'firebase-functions/v2/firestore'
+import { onSchedule as loyaltyOnSchedule } from 'firebase-functions/v2/scheduler'
+import { randomInt as loyaltyRandomInt } from 'node:crypto'
+import {
+  COL as LOYALTY_COL,
+  LOYALTY,
+  LoyaltyError,
+  appointmentOutcome,
+  claimReferral,
+  ensureReferralCode,
+  isEligible as loyaltyEligible,
+  ledgerId as loyaltyLedgerId,
+  sweepDateRange,
+  syncAppointmentLoyalty,
+} from './loyalty.js'
+
+const loyaltyHttps = (e) => (e instanceof LoyaltyError ? new HttpsError(e.code, e.message) : e)
+const cryptoRand = () => loyaltyRandomInt(0, 1 << 30) / (1 << 30)
+
+/** Earn on completion, reverse on cancel / refund / delete. Idempotent (ledger ids per appointment). */
+export const primpy_loyaltyOnAppointmentWritten = loyaltyOnWritten(
+  { document: 'appointments/{apptId}', region: 'europe-west2' },
+  async (event) => {
+    const before = event.data?.before?.exists ? event.data.before.data() : null
+    const after = event.data?.after?.exists ? event.data.after.data() : null
+    if (!loyaltyEligible(before) && !loyaltyEligible(after)) return
+    try {
+      await syncAppointmentLoyalty(db, event.params.apptId, after)
+    } catch (err) {
+      console.error(`[primpy] loyalty sync failed for ${event.params.apptId}`, err)
+      throw err // let the platform retry if retries are enabled
+    }
+  },
+)
+
+/** Bookings complete by the clock passing, which writes nothing: award those every hour. */
+export const primpy_loyaltySweep = loyaltyOnSchedule(
+  { schedule: 'every 60 minutes', region: 'europe-west2', timeZone: 'Europe/London' },
+  async () => {
+    const { from, to } = sweepDateRange()
+    // Single-field range on `date` (no composite index); status/source filtered here.
+    const snap = await db.collection('appointments').where('date', '>=', from).where('date', '<=', to).get()
+    const now = new Date()
+    const due = snap.docs.filter((d) => {
+      const a = d.data()
+      return loyaltyEligible(a) && appointmentOutcome(a, now) === 'completed'
+    })
+    if (!due.length) return
+    const earned = await db.getAll(...due.map((d) => db.doc(`${LOYALTY_COL.ledger}/${loyaltyLedgerId(d.id, 'earn')}`)))
+    let n = 0
+    for (let i = 0; i < due.length; i++) {
+      if (earned[i].exists) continue
+      try {
+        await syncAppointmentLoyalty(db, due[i].id, due[i].data(), { now })
+        n++
+      } catch (err) {
+        console.error(`[primpy] loyalty sweep failed for ${due[i].id}`, err)
+      }
+    }
+    if (n) console.log(`[primpy] loyalty sweep awarded ${n} booking(s)`)
+  },
+)
+
+/** The signed-in user's referral code (created on first call) and referral totals. */
+export const primpy_myReferral = onCall({ region: 'europe-west2' }, async (req) => {
+  if (!req.auth || req.auth.token?.firebase?.sign_in_provider === 'anonymous') throw new HttpsError('unauthenticated', 'Log in to invite friends.')
+  try {
+    const { code, account } = await ensureReferralCode(db, req.auth.uid, { rand: cryptoRand })
+    return {
+      code,
+      referralCount: Number(account.referralCount) || 0,
+      referralRewardedCount: Number(account.referralRewardedCount) || 0,
+      creditPence: Number(account.creditPence) || 0,
+      rewardPence: LOYALTY.referralCreditPence,
+    }
+  } catch (e) {
+    throw loyaltyHttps(e)
+  }
+})
+
+/** Called once by the web app after sign-up when the visitor arrived with ?ref=CODE. */
+export const primpy_claimReferral = onCall({ region: 'europe-west2' }, async (req) => {
+  if (!req.auth || req.auth.token?.firebase?.sign_in_provider === 'anonymous') throw new HttpsError('unauthenticated', 'Log in to use an invite code.')
+  try {
+    const authUser = await getAuth().getUser(req.auth.uid)
+    const claimerCreatedMs = Date.parse(authUser.metadata.creationTime)
+    return await claimReferral(db, req.auth.uid, req.data?.code, { claimerCreatedMs })
+  } catch (e) {
+    throw loyaltyHttps(e)
+  }
+})
+/* ---------- end LOYALTY ---------- */
+
+/* ---------- REVIEWS agent: keep each venue's rating summary in step with `reviews` ---------- */
+import { onDocumentWritten as reviewsOnWritten } from 'firebase-functions/v2/firestore'
+import { ratingChanged, recomputeVenueRating, venuesAffected } from './reviews.js'
+
+/** Any review create / update / delete recomputes barberAverageRating + barberReviewCount (idempotent). */
+export const primpy_onReviewWritten = reviewsOnWritten(
+  { document: 'reviews/{reviewId}', region: 'europe-west2' },
+  async (event) => {
+    const before = event.data?.before?.exists ? event.data.before.data() : null
+    const after = event.data?.after?.exists ? event.data.after.data() : null
+    if (!ratingChanged(before, after)) return
+    for (const venueId of venuesAffected(before, after)) {
+      const res = await recomputeVenueRating(db, venueId)
+      console.log(`[primpy] review ${event.params.reviewId} → venue ${venueId}`, res)
+    }
+  },
+)
+/* ---------- end REVIEWS ---------- */
+
+/* ---------- APP: push notifications (booking reminders, last-minute slots) — logic in push.js ---------- */
+import { onSchedule as pushOnSchedule } from 'firebase-functions/v2/scheduler'
+import { getMessaging } from 'firebase-admin/messaging'
+import {
+  OFFERS_PER_VENUE_PER_DAY,
+  PushRequestError,
+  canSendForVenue,
+  collectTokens,
+  dueReminders,
+  lastMinuteMessage,
+  offerLogId,
+  offerRecipients,
+  parseLastMinuteRequest,
+  reminderMessage,
+  reminderQueryDates,
+  sendToUser,
+  slotKey,
+} from './push.js'
+
+/** Private, owner-only push doc: { pushTokens, marketingPush } (users/{uid} itself is readable by any signed-in user). */
+const pushDocPath = (uid) => `users/${uid}/private/push`
+
+/** Delete tokens FCM reported as unregistered/invalid. */
+async function pruneTokens(uid, deadIds) {
+  if (!deadIds.length) return
+  const patch = Object.fromEntries(deadIds.map((id) => [`pushTokens.${id}`, FieldValue.delete()]))
+  await db.doc(pushDocPath(uid)).update(patch).catch((e) => console.warn(`[primpy] prune tokens ${uid}`, e))
+}
+
+/**
+ * Every 15 min: push a reminder ~24h and ~2h before each upcoming booking to the customer's devices.
+ * Each (booking, kind) is claimed in a transaction (remindersSent.<kind> = slot) before sending, so overlapping
+ * runs never double-send; a failed send releases the claim for the next run. Bookings whose customer has no
+ * push tokens are never written to (appointments are shared with Snip).
+ */
+export const primpy_sendBookingReminders = pushOnSchedule(
+  { schedule: 'every 15 minutes', timeZone: 'Europe/London', region: 'europe-west2', timeoutSeconds: 300 },
+  async () => {
+    const now = Date.now()
+    const snap = await db.collection('appointments').where('date', 'in', reminderQueryDates(new Date(now))).get()
+    const users = new Map()
+    const userDoc = async (uid) => {
+      if (!users.has(uid)) users.set(uid, db.doc(pushDocPath(uid)).get().then((s) => (s.exists ? s.data() : {})).catch(() => ({})))
+      return users.get(uid)
+    }
+    const messaging = getMessaging()
+    let sent = 0
+    for (const d of snap.docs) {
+      const appt = d.data()
+      for (const kind of dueReminders(appt, now)) {
+        const user = await userDoc(appt.customerId)
+        if (!collectTokens(user).length) continue
+        const key = slotKey(appt)
+        const claimed = await db.runTransaction(async (tx) => {
+          const s = await tx.get(d.ref)
+          if (!s.exists || s.get(`remindersSent.${kind}`) === key || !dueReminders(s.data(), now).includes(kind)) return false
+          tx.update(d.ref, { [`remindersSent.${kind}`]: key })
+          return true
+        })
+        if (!claimed) continue
+        try {
+          const r = await sendToUser({ messaging, userDoc: user, message: reminderMessage(kind, d.id, appt, now), site: SITE_URL })
+          sent += r.sent
+          await pruneTokens(appt.customerId, r.deadIds)
+        } catch (err) {
+          await d.ref.update({ [`remindersSent.${kind}`]: FieldValue.delete() }).catch(() => {})
+          console.error(`[primpy] ${kind} reminder failed for ${d.id}`, err)
+        }
+      }
+    }
+    console.log(`[primpy] reminders: ${snap.size} bookings checked, ${sent} notifications sent`)
+  },
+)
+
+/**
+ * Last-minute slot offer → past customers of the venue who opted in (users/{uid}/private/push.marketingPush == true).
+ * Caller: the venue itself or a custom-claim admin. One send per slot, at most OFFERS_PER_VENUE_PER_DAY a day.
+ * No venue UI calls this yet (call it from the Firebase shell or a future dashboard button).
+ * Data: { venueId, date: 'YYYY-MM-DD', time: 'HH:MM', treatmentName?, discountText? }
+ */
+export const primpy_sendLastMinuteSlot = onCall({ region: 'europe-west2' }, async (req) => {
+  if (!req.auth) throw new HttpsError('unauthenticated', 'Sign in first.')
+  try {
+    const input = parseLastMinuteRequest(req.data)
+    const venueSnap = await db.doc(`users/${input.venueId}`).get()
+    const venue = venueSnap.exists ? venueSnap.data() : null
+    if (!venue || !['barber', 'admin'].includes(venue.role)) throw new PushRequestError('failed-precondition', 'Venue not found.')
+    if (!canSendForVenue(req.auth, input.venueId, venue)) throw new PushRequestError('permission-denied', 'Only the venue can send offers for its slots.')
+
+    // primpyPushLog has no client access (rules catch-all denies it).
+    const logRef = db.collection('primpyPushLog').doc(offerLogId(input))
+    const today = new Date().toISOString().slice(0, 10)
+    await db.runTransaction(async (tx) => {
+      const [slot, todays] = await Promise.all([
+        tx.get(logRef),
+        tx.get(db.collection('primpyPushLog').where('venueId', '==', input.venueId).where('day', '==', today)),
+      ])
+      if (slot.exists) throw new PushRequestError('already-exists', 'An offer for this slot was already sent.')
+      if (todays.size >= OFFERS_PER_VENUE_PER_DAY) throw new PushRequestError('resource-exhausted', `At most ${OFFERS_PER_VENUE_PER_DAY} offers a day.`)
+      tx.create(logRef, { venueId: input.venueId, day: today, date: input.date, time: input.time, by: req.auth.uid, at: FieldValue.serverTimestamp() })
+    })
+
+    const past = await db.collection('appointments').where('barberId', '==', input.venueId).select('customerId', 'userId').limit(2000).get()
+    const ids = offerRecipients(past.docs.map((d) => d.data()), input.venueId)
+    const message = lastMinuteMessage(venue, input)
+    const messaging = getMessaging()
+    let devices = 0
+    let people = 0
+    for (let i = 0; i < ids.length; i += 100) {
+      const snaps = await db.getAll(...ids.slice(i, i + 100).map((id) => db.doc(pushDocPath(id))))
+      for (const s of snaps) {
+        const u = s.exists ? s.data() : null
+        if (!u || u.marketingPush !== true) continue
+        const r = await sendToUser({ messaging, userDoc: u, message, site: SITE_URL }).catch(() => ({ sent: 0, deadIds: [] }))
+        if (r.sent) people++
+        devices += r.sent
+        await pruneTokens(s.ref.parent.parent.id, r.deadIds)
+      }
+    }
+    await logRef.update({ people, devices })
+    return { people, devices }
+  } catch (e) {
+    if (e instanceof PushRequestError) throw new HttpsError(e.code, e.message)
+    throw e
+  }
+})
+/* ---------- end APP ---------- */

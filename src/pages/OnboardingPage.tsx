@@ -4,6 +4,9 @@ import { categories } from '../config/categories';
 import { useUserData } from '../context/UserDataContext';
 import { ToggleRow } from '../components/ui';
 import { PREFS } from './AccountPage';
+import { LOYALTY } from '../config/loyalty'; // LOYALTY agent
+import { pendingReferral } from '../services/loyalty'; // LOYALTY agent
+import { readLocal } from '../services/localStore';
 
 const AREAS = ['Shoreditch', 'Soho', 'Clerkenwell', 'Islington', 'Marylebone', 'Hackney'];
 const TITLES = ['What are you into?', 'Where should we look?', 'Stay in the loop'];
@@ -52,6 +55,12 @@ export default function OnboardingPage() {
         {TITLES[step]}
       </h1>
       <p className="muted" style={{ fontSize: 17, margin: '12px 0 28px' }}>{SUBS[step]}</p>
+      {/* LOYALTY agent: the ?ref= invite is claimed by useReferralCapture (App). */}
+      {step === 0 && (pendingReferral() || readLocal('referralClaimed', false)) && (
+        <div className="banner-teal" style={{ margin: '-12px 0 20px' }}>
+          A friend invited you — you’ll both get £{LOYALTY.referralCreditPence / 100} credit after your first booking.
+        </div>
+      )}
 
       {step === 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(46%,160px),1fr))', gap: 12 }}>

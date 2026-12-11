@@ -3,7 +3,9 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useAppointment } from '../hooks/useAppointment';
 import { useVenue } from '../hooks/useVenues';
-import { createReview } from '../services/stubs';
+import { createReview, REVIEW_TEXT_MAX } from '../services/reviews';
+import { markReviewed, useReviewedAppointments } from '../hooks/useReviewedAppointments';
+import { displayStatus } from '../utils/booking';
 import { BackLink, LoginGate, Spinner } from '../components/ui';
 import { dayParts, firstName } from '../utils/format';
 import NotFoundPage from './NotFoundPage';
@@ -22,6 +24,7 @@ export default function ReviewPage() {
   const { user, loading: authLoading } = useAuth();
   const { appointment: a, loading } = useAppointment(user ? id : undefined);
   const { venue } = useVenue(a?.barberId);
+  const { reviewed, loaded: reviewsLoaded } = useReviewedAppointments();
   const [stars, setStars] = useState(0);
   const [asp, setAsp] = useState<Record<Aspect, number>>({ clean: 0, value: 0, punct: 0 });
   const [text, setText] = useState('');
@@ -36,8 +39,35 @@ export default function ReviewPage() {
         <LoginGate title="How was it?" text="Log in to review your visit." />
       </div>
     );
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
   const p = dayParts(a.date);
+
+  // Only after the visit, once per booking (the rules enforce both too).
+  const st = displayStatus(a);
+  const blocked =
+    !done && reviewsLoaded && reviewed.includes(a.id)
+      ? { title: 'You’ve reviewed this visit', text: `Thanks — your review of ${a.barberName} is live on their page.` }
+      : st === 'cancelled' || st === 'no-show'
+        ? { title: 'This booking didn’t go ahead', text: 'You can review a venue after a visit that took place.' }
+        : !done && st !== 'completed'
+          ? { title: 'Review after your visit', text: `We’ll ask how it went once your appointment on ${p.dnum} ${p.mon} has happened.` }
+          : null;
+  if (blocked)
+    return (
+      <div className="wrap w680 page">
+        <BackLink onClick={() => navigate('/appointments')}>My bookings</BackLink>
+        <h1 className="h-gate" style={{ marginTop: 20 }}>{blocked.title}</h1>
+        <p className="muted" style={{ fontSize: 16 }}>{blocked.text}</p>
+        <div className="row" style={{ gap: 10, marginTop: 20 }}>
+          <button className="btn btn-ink h54" style={{ flex: '1 1 200px' }} onClick={() => navigate(`/venue/${a.barberId}?tab=reviews`)}>
+            See {a.barberName}’s reviews
+          </button>
+          <button className="btn btn-outline h54" style={{ flex: '1 1 200px' }} onClick={() => navigate(`/booking/${a.id}`)}>
+            Booking details
+          </button>
+        </div>
+      </div>
+    );
 
   const submit = async () => {
     if (!stars) return;
@@ -46,6 +76,7 @@ export default function ReviewPage() {
     try {
       await createReview({
         venueId: a.barberId,
+        venueName: a.barberName,
         userId: user.id,
         appointmentId: a.id,
         authorName: firstName(user.displayName),
@@ -55,6 +86,7 @@ export default function ReviewPage() {
         text: text.trim(),
       });
       setDone(true);
+      markReviewed(user.id, a.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not post your review');
     } finally {
@@ -133,17 +165,21 @@ export default function ReviewPage() {
         ))}
       </div>
       <div className="label" style={{ marginBottom: 10 }}>Tell others about your visit</div>
-      <textarea className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="What did you love? Anything they could do better?" />
-      {/* TODO(backend): photo uploads to Firebase Storage. */}
-      <div className="map-ph map-ph-label" style={{ marginTop: 14, height: 110, borderRadius: 16, border: '1px dashed var(--off)' }}>
-        add photos (optional)
-      </div>
+      <textarea
+        className="input"
+        rows={4}
+        maxLength={REVIEW_TEXT_MAX}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="What did you love? Anything they could do better?"
+      />
+      {/* TODO(backend): review photos (Firebase Storage + a `photos` field allowed by the rules). */}
       <button className="btn btn-block h56 btn-bold" disabled={!stars || busy} onClick={submit} style={{ marginTop: 20, background: stars ? 'var(--teal)' : 'var(--off)', color: '#fff' }}>
         {busy ? 'Posting…' : 'Post review'}
       </button>
       {error && <div className="err" style={{ textAlign: 'center' }}>{error}</div>}
       <p className="muted" style={{ fontSize: 13, textAlign: 'center', margin: '10px 0 0' }}>
-        Your first name and treatment are shown with your review.
+        Your first name and treatment are shown publicly with a “Verified booking” label. The venue can reply.
       </p>
     </div>
   );
