@@ -1080,11 +1080,14 @@ import {
   slotKey,
 } from './push.js'
 
-/** Delete tokens FCM reported as unregistered/invalid from users/{uid}.pushTokens. */
+/** Private, owner-only push doc: { pushTokens, marketingPush } (users/{uid} itself is readable by any signed-in user). */
+const pushDocPath = (uid) => `users/${uid}/private/push`
+
+/** Delete tokens FCM reported as unregistered/invalid. */
 async function pruneTokens(uid, deadIds) {
   if (!deadIds.length) return
   const patch = Object.fromEntries(deadIds.map((id) => [`pushTokens.${id}`, FieldValue.delete()]))
-  await db.doc(`users/${uid}`).update(patch).catch((e) => console.warn(`[primpy] prune tokens ${uid}`, e))
+  await db.doc(pushDocPath(uid)).update(patch).catch((e) => console.warn(`[primpy] prune tokens ${uid}`, e))
 }
 
 /**
@@ -1100,7 +1103,7 @@ export const primpy_sendBookingReminders = pushOnSchedule(
     const snap = await db.collection('appointments').where('date', 'in', reminderQueryDates(new Date(now))).get()
     const users = new Map()
     const userDoc = async (uid) => {
-      if (!users.has(uid)) users.set(uid, db.doc(`users/${uid}`).get().then((s) => (s.exists ? s.data() : {})).catch(() => ({})))
+      if (!users.has(uid)) users.set(uid, db.doc(pushDocPath(uid)).get().then((s) => (s.exists ? s.data() : {})).catch(() => ({})))
       return users.get(uid)
     }
     const messaging = getMessaging()
@@ -1133,7 +1136,7 @@ export const primpy_sendBookingReminders = pushOnSchedule(
 )
 
 /**
- * Last-minute slot offer → past customers of the venue who opted in (users/{uid}.marketingPush == true).
+ * Last-minute slot offer → past customers of the venue who opted in (users/{uid}/private/push.marketingPush == true).
  * Caller: the venue itself or a custom-claim admin. One send per slot, at most OFFERS_PER_VENUE_PER_DAY a day.
  * No venue UI calls this yet (call it from the Firebase shell or a future dashboard button).
  * Data: { venueId, date: 'YYYY-MM-DD', time: 'HH:MM', treatmentName?, discountText? }
@@ -1167,14 +1170,14 @@ export const primpy_sendLastMinuteSlot = onCall({ region: 'europe-west2' }, asyn
     let devices = 0
     let people = 0
     for (let i = 0; i < ids.length; i += 100) {
-      const snaps = await db.getAll(...ids.slice(i, i + 100).map((id) => db.doc(`users/${id}`)))
+      const snaps = await db.getAll(...ids.slice(i, i + 100).map((id) => db.doc(pushDocPath(id))))
       for (const s of snaps) {
         const u = s.exists ? s.data() : null
         if (!u || u.marketingPush !== true) continue
         const r = await sendToUser({ messaging, userDoc: u, message, site: SITE_URL }).catch(() => ({ sent: 0, deadIds: [] }))
         if (r.sent) people++
         devices += r.sent
-        await pruneTokens(s.id, r.deadIds)
+        await pruneTokens(s.ref.parent.parent.id, r.deadIds)
       }
     }
     await logRef.update({ people, devices })

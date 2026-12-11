@@ -44,6 +44,12 @@ function offText(t: TimeOff): string {
     const d = new Date(`${s}:00`);
     return isNaN(d.getTime()) ? s : d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   };
+  if (t.start.endsWith('T00:00') && t.end.endsWith('T00:00')) {
+    const day = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    const first = t.start.slice(0, 10);
+    const last = addDaysISO(t.end.slice(0, 10), -1);
+    return first === last ? `${day(first)} · all day` : `${day(first)} – ${day(last)} · all day`;
+  }
   return `${fmt(t.start)} → ${fmt(t.end)}`;
 }
 

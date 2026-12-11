@@ -1,0 +1,5 @@
+name,address,postcode,city,phone,website,category,treatments,email
+Example Nail Studio,12 Example Street,M1 1AE,Manchester,0161 000 0000,https://example-nails.co.uk,nails,"Gel manicure|45|32;Classic pedicure|50|38;Nail art (per set)|20|12",hello@example-nails.co.uk
+Example Barbers,"Unit 3, 4 Sample Road",LS1 4AP,Leeds,0113 000 0000,example-barbers.co.uk,Barbering,Skin fade|40|28;Beard trim|20|15,bookings@example-barbers.co.uk
+Example Massage Rooms,9 Demo Lane,EH1 1AA,Edinburgh,,,massage,Swedish massage|60|£60;Deep tissue|1 hr|70,
+Broken Row Example,,BS1 1AA,Bristol,,,hair,Cut|abc|xx,someone@example.com

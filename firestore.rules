@@ -279,6 +279,20 @@ service cloud.firestore {
     // loyalty_referral_codes/{code} and loyalty_referrals/{referredUid}: server only (default deny below).
     // --- end LOYALTY ---
 
+    // --- [APP agent] Push notification devices + opt-ins (private: users/{uid} is readable by any signed-in user) ---
+    // users/{uid}/private/push = { pushTokens: { [id]: { token, platform, updatedAt } }, marketingPush: bool }.
+    // Owner-only; the reminder / offer functions read it with the Admin SDK and prune dead tokens.
+    match /users/{userId}/private/push {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly(['pushTokens', 'marketingPush'])
+        && (!('marketingPush' in request.resource.data) || request.resource.data.marketingPush is bool)
+        && (!('pushTokens' in request.resource.data)
+            || (request.resource.data.pushTokens is map && request.resource.data.pushTokens.size() <= 20));
+    }
+    // primpyPushLog/{id} (last-minute offer send log): server only (default deny below).
+    // --- end APP ---
+
     // Deny everything else by default.
     match /{document=**} {
       allow read, write: if false;

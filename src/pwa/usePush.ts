@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../firebase';
-import { disablePush, enablePush, pushAvailable, pushEnabledHere, pushPermissionDenied, setMarketingPush } from './push';
+import { getDoc } from 'firebase/firestore';
+import { disablePush, pushDoc, enablePush, pushAvailable, pushEnabledHere, pushPermissionDenied, setMarketingPush } from './push';
 
 /** Push state for the signed-in user on this device (agent APP). `available: false` means: hide all push UI. */
 export function usePush(uid: string | undefined) {
@@ -23,7 +22,7 @@ export function usePush(uid: string | undefined) {
     if (!uid || !available) return;
     let live = true;
     setEnabled(pushEnabledHere(uid));
-    getDoc(doc(db, 'users', uid))
+    getDoc(pushDoc(uid))
       .then((s) => live && setMarketing(s.get('marketingPush') === true))
       .catch(() => undefined);
     return () => {

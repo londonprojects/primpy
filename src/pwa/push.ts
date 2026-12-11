@@ -6,9 +6,10 @@
  * Store apps (Capacitor): @capacitor/push-notifications gives the FCM registration token on Android; on iOS the
  *      AppDelegate hands over the FCM token too (see docs/MOBILE_APPS.md), so the backend treats them the same.
  *
- * Tokens live on the user's own doc: users/{uid}.pushTokens = { [tokenId]: { token, platform, updatedAt } }.
- * The rules already let a user write their own users doc (and nobody else's). functions/push.js reads them,
- * sends reminders and prunes tokens FCM reports as dead. `marketingPush: true` opts in to last-minute slot offers.
+ * Tokens live in a private, owner-only doc (users/{uid} itself is readable by any signed-in user):
+ *   users/{uid}/private/push = { pushTokens: { [tokenId]: { token, platform, updatedAt } }, marketingPush?: bool }
+ * functions/push.js reads it, sends reminders and prunes tokens FCM reports as dead.
+ * `marketingPush: true` opts in to last-minute slot offers.
  */
 import { deleteField, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { app, db } from '../firebase';
@@ -18,6 +19,8 @@ import { swRegistration } from './registerSW';
 
 const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY || '';
 const localKey = (uid: string) => `pushTokenId:${uid}`;
+/** users/{uid}/private/push — see firestore.rules (APP block). */
+export const pushDoc = (uid: string) => doc(db, 'users', uid, 'private', 'push');
 
 /** Short stable id for a token (map key). Not security-relevant; avoids crypto.subtle, which some WebViews lack. */
 export function tokenId(token: string): string {
@@ -62,7 +65,7 @@ export function pushPermissionDenied(): boolean {
 async function saveToken(uid: string, token: string): Promise<void> {
   const id = tokenId(token);
   await setDoc(
-    doc(db, 'users', uid),
+    pushDoc(uid),
     { pushTokens: { [id]: { token, platform: pushPlatform(), updatedAt: serverTimestamp() } } },
     { merge: true },
   );
@@ -115,13 +118,13 @@ export async function disablePush(uid: string): Promise<void> {
       /* token already gone */
     }
   }
-  if (id) await updateDoc(doc(db, 'users', uid), { [`pushTokens.${id}`]: deleteField() });
+  if (id) await updateDoc(pushDoc(uid), { [`pushTokens.${id}`]: deleteField() }).catch(() => undefined);
   removeLocal(localKey(uid));
 }
 
 /** Opt in/out of last-minute slot offers by push (sent by functions/push.js primpy_sendLastMinuteSlot). */
 export async function setMarketingPush(uid: string, on: boolean): Promise<void> {
-  await setDoc(doc(db, 'users', uid), { marketingPush: on }, { merge: true });
+  await setDoc(pushDoc(uid), { marketingPush: on }, { merge: true });
 }
 
 /** Store apps: open the booking a tapped notification points at. Call once at startup. */
@@ -142,7 +145,7 @@ export async function refreshPushToken(uid: string): Promise<void> {
     const token = isNative() ? await nativeToken() : await webToken();
     if (token && tokenId(token) !== old) {
       await saveToken(uid, token);
-      if (old) await updateDoc(doc(db, 'users', uid), { [`pushTokens.${old}`]: deleteField() }).catch(() => undefined);
+      if (old) await updateDoc(pushDoc(uid), { [`pushTokens.${old}`]: deleteField() }).catch(() => undefined);
     }
   } catch {
     /* offline or permission revoked: the reminder job prunes dead tokens */

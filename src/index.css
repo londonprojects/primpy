@@ -676,7 +676,7 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 .hours-row { display: grid; grid-template-columns: 110px auto 1fr; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--hair); }
 .hours-row:last-child { border-bottom: 0; }
 .hours-row .times { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.hours-row input[type='time'] { width: 120px; }
+.hours-row input[type='time'] { width: 150px; }
 @media (max-width: 759.98px) { .hours-row { grid-template-columns: 1fr auto; } .hours-row .times { grid-column: 1 / -1; } }
 .off-row { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--hair); }
 .off-row:last-child { border-bottom: 0; }

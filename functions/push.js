@@ -3,8 +3,9 @@
  * Pure helpers + an injected-`messaging` send helper, so it's all unit-testable (test/push.test.js).
  * index.js wires them into primpy_sendBookingReminders (every 15 min) and primpy_sendLastMinuteSlot (callable).
  *
- * Tokens: users/{uid}.pushTokens = { [tokenId]: { token, platform: 'web'|'android'|'ios', updatedAt } }
- *         (written by the web/native app, see src/pwa/push.ts). users/{uid}.marketingPush === true opts in to offers.
+ * Tokens: users/{uid}/private/push = { pushTokens: { [tokenId]: { token, platform: 'web'|'android'|'ios', updatedAt } },
+ *         marketingPush?: true } — owner-only (the users doc itself is readable by any signed-in user), written by
+ *         the web/native app (src/pwa/push.ts). marketingPush === true opts in to last-minute offers.
  * Sent flags: appointments/{id}.remindersSent = { day?: '<date>T<time>', hour?: '<date>T<time>' } — the value is
  *         the slot the reminder was for, so a rescheduled booking gets reminded again for its new time.
  */
@@ -98,7 +99,7 @@ export function reminderMessage(kind, id, appt, now = Date.now()) {
   return { title: `${today ? 'Today' : 'Tomorrow'} at ${appt.time}: ${what}`, body: `At ${where}. Need to change it? Tap to manage your booking.`, link, tag: `appt-${id}` }
 }
 
-/** [{ id, token }] from a users doc's pushTokens map (ignores junk). */
+/** [{ id, token }] from a push doc's pushTokens map (ignores junk). */
 export function collectTokens(userDoc) {
   const map = userDoc && typeof userDoc.pushTokens === 'object' && userDoc.pushTokens ? userDoc.pushTokens : {}
   const out = []
