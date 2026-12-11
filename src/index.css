@@ -486,9 +486,11 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 .rrow-top { font-size: 14px; }
 .rrow-slots { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
 .rrow-slots .none { color: var(--muted); font-size: 14px; }
+.rrow-addr-rating { display: none; color: var(--ink); font-weight: 700; }
 
 .search-bar { transition: transform 0.22s ease; }
-.search-bar.hidden { transform: translateY(calc(-100% - 2px)); }
+/* Hidden after sliding up, so it doesn't ghost through the translucent header. */
+.search-bar.hidden { transform: translateY(calc(-100% - 2px)); visibility: hidden; transition: transform 0.22s ease, visibility 0s 0.22s; }
 .search-summary { width: 100%; height: 46px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); display: flex; align-items: center; gap: 10px; padding: 0 6px 0 16px; color: var(--ink); font-size: 15px; font-weight: 600; text-align: left; }
 .search-summary .sum-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-summary .sum-text span { color: var(--muted); font-weight: 500; }
@@ -496,6 +498,7 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 .search-chips { gap: 8px; scrollbar-width: none; }
 .search-chips::-webkit-scrollbar { display: none; }
 .search-chips::after { content: ''; flex: 0 0 8px; }
+.search-results .examples-note { margin-bottom: 0; }
 .search-empty-cats { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
 
 @media (max-width: 759.98px) {
@@ -503,8 +506,9 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
   .rrow-img { width: 104px; height: 104px; border-radius: 12px; }
   .rrow-body { gap: 3px; padding: 2px 0 0; }
   .rrow-name { font-size: 16px; }
-  .rrow-rating { font-size: 13px; }
-  .rrow-count { display: none; }
+  /* Rating moves into the address line so the name gets the full width. */
+  .rrow-rating { display: none; }
+  .rrow-addr-rating { display: inline; }
   .rrow-addr { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rrow-top { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .rrow-slots { flex-wrap: nowrap; overflow: hidden; padding-top: 4px; }

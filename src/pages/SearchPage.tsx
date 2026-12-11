@@ -188,7 +188,7 @@ export default function SearchPage() {
 
   const controls = (
     <form className="row" style={{ gap: 8 }} onSubmit={submit} role="search">
-      <input className="input h48" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" enterKeyHint="search" aria-label="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', padding: '0 16px' }} />
+      <input className="input h48" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" enterKeyHint="search" autoFocus={narrow} aria-label="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', padding: '0 16px' }} />
       <input className="input h48" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" enterKeyHint="search" aria-label="Area" style={{ flex: '1 1 140px', width: 'auto', padding: '0 16px' }} />
       <Segmented options={[['rating', 'Top rated'], ['price', 'Cheapest']]} value={sort} onChange={(s) => setParam({ sort: s === 'price' ? 'price' : '' })} />
       {narrow && (
@@ -240,7 +240,7 @@ export default function SearchPage() {
       </div>
       <div className="wrap" style={{ paddingTop: narrow ? 16 : 20, paddingBottom: 64, display: 'flex', gap: 24, alignItems: 'flex-start' }}>
         {showList && (
-          <div style={{ flex: '1 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: narrow ? 10 : 14 }}>
+          <div className="search-results" style={{ flex: '1 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: narrow ? 10 : 14 }}>
             <div className="between">
               <div className="display" style={{ fontWeight: 700, fontSize: narrow ? 20 : 24, letterSpacing: '-.01em' }}>
                 {busy ? 'Searching…' : count}
@@ -263,7 +263,8 @@ export default function SearchPage() {
                 <button className="btn btn-ink btn-sm h44" style={{ fontSize: 15 }} onClick={clearAll}>
                   Clear filters
                 </button>
-                <div className="search-empty-cats">
+                <p style={{ margin: '22px 0 0', fontSize: 14 }}>Or browse a category</p>
+                <div className="search-empty-cats" style={{ marginTop: 10 }}>
                   {categories
                     .filter((c) => c.id !== category)
                     .slice(0, 6)

@@ -177,7 +177,10 @@ export function ResultRow({ venue: v }: { venue: Venue }) {
             ★ {ratingText(v)} <span className="rrow-count">({v.totalReviews})</span>
           </span>
         </div>
-        <div className="muted rrow-addr">{v.address}</div>
+        <div className="muted rrow-addr">
+          <span className="rrow-addr-rating">★ {ratingText(v)} · </span>
+          {v.address}
+        </div>
         {top && <div className="rrow-top">{top}</div>}
         {!v.example && (
           <div className="rrow-slots">

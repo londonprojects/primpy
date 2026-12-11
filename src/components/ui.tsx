@@ -134,8 +134,8 @@ export function MapPlaceholder({ label, style, children }: { label?: string; sty
 
 export function ResultSkeleton() {
   return (
-    <div style={{ display: 'flex', gap: 16, border: '1px solid var(--line)', borderRadius: 22, padding: 12 }}>
-      <div className="sk" style={{ width: 150, height: 150, borderRadius: 16, flex: '0 0 auto' }} />
+    <div className="rrow" aria-hidden="true">
+      <div className="sk rrow-img" />
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8 }}>
         <div className="sk" style={{ height: 18, width: '55%' }} />
         <div className="sk-2" style={{ height: 12, width: '80%' }} />
