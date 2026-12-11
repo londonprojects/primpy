@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
-import { reviewedAppointmentIds } from '../services/stubs';
+import { useReviewedAppointments } from './useReviewedAppointments';
 import { displayStatus, isUpcoming } from '../utils/booking';
 import { dayParts } from '../utils/format';
 
@@ -24,10 +24,10 @@ export interface InboxNote {
 export function useInbox() {
   const { user } = useAuth();
   const { bookings, extras, updateExtras } = useUserData();
+  const { reviewed, loaded: reviewsLoaded } = useReviewedAppointments();
 
   const notes = useMemo<InboxNote[]>(() => {
     if (!user) return [];
-    const reviewed = reviewedAppointmentIds(user.id);
     const out: Omit<InboxNote, 'unread'>[] = [];
     const next = bookings
       .filter(isUpcoming)
@@ -45,7 +45,7 @@ export function useInbox() {
       });
     }
     bookings
-      .filter((b) => displayStatus(b) === 'completed' && !reviewed.includes(b.id))
+      .filter((b) => reviewsLoaded && displayStatus(b) === 'completed' && !reviewed.includes(b.id))
       .slice(0, 3)
       .forEach((b) => {
         const p = dayParts(b.date);
@@ -67,7 +67,7 @@ export function useInbox() {
       when: 'Last week',
     });
     return out.map((n) => ({ ...n, unread: !extras.readNotes.includes(n.id) }));
-  }, [user, bookings, extras.readNotes]);
+  }, [user, bookings, extras.readNotes, reviewed, reviewsLoaded]);
 
   return {
     notes,

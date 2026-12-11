@@ -4,10 +4,15 @@ import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
 import { giftBalance, redeemGiftCard, saveCards, savedCards } from '../services/stubs';
 import { BackLink, LoginGate, Spinner } from '../components/ui';
+import { ReferCard, RewardsCard } from '../components/RewardsCards'; // LOYALTY agent
 import { displayStatus } from '../utils/booking';
 import { dayParts, money } from '../utils/format';
 
-/** Payment & receipts. Cards and gift balance are stubs until the Stripe customer API exists. */
+/**
+ * Payment & receipts. Rewards + Refer a friend are real (agent LOYALTY; redemption waits on Spot
+ * Slots vouchers). Cards and gift balance are stubs; the saved-cards section is being dropped
+ * (all card payments go through Spot Slots checkout).
+ */
 export default function WalletPage() {
   const { user, loading } = useAuth();
   const { bookings } = useUserData();
@@ -24,7 +29,7 @@ export default function WalletPage() {
         <LoginGate
           title="Payment & receipts"
           text="Log in to manage how you pay."
-          perks={['Save a card for faster checkout', 'Find receipts for every booking', 'Redeem and track gift cards']}
+          perks={['Earn Primpy Rewards points on every booking', 'Find receipts for every booking', 'Invite friends and you both get credit']}
         />
       </div>
     );
@@ -52,6 +57,10 @@ export default function WalletPage() {
     <div className="wrap w780 page">
       <BackLink onClick={() => navigate('/account')}>Account</BackLink>
       <h1 className="h-page" style={{ margin: '14px 0 24px' }}>Payment &amp; receipts</h1>
+
+      {/* LOYALTY agent: points + referrals */}
+      <RewardsCard userId={user.id} />
+      <ReferCard />
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div className="between" style={{ marginBottom: 10 }}>

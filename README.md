@@ -105,12 +105,28 @@ must carry the `paymentIntentId` (`pi_…`) it was paid with, and the payments s
 should set `amountPaid` (with the Admin SDK) after checking that PaymentIntent succeeded and belongs
 to that customer and booking. Until then, prepaid bookings show £0 paid online.
 
+<!-- REVIEWS agent -->
+### Reviews
+
+Reviews live in the shared `reviews` collection (`src/services/reviews.ts`) and are **public**.
+A Primpy review's doc id is the booking id, so there is one per booking; the rules only accept it
+from that booking's customer, at that venue, after the appointment (status `completed`, or start
+time passed and not cancelled / no-show), and show it as **Verified booking**. Fields: `barberId`,
+`customerId`, `userId`, `appointmentId`, `rating` (int 1–5), `text` (≤ 2000), `aspects
+{clean,value,punct}` (0–5), `treatment`, `authorName` (first name), `barberName`, `createdAt`,
+`source: 'primpy-web'`, and the venue's `reply {text, at}` (the only thing a venue may change on a
+verified review; authors may delete theirs). Older Snip reviews (auto ids, `comment`…) are read too
+and keep their old create / venue-edit rules. The `primpy_onReviewWritten` function
+(`functions/reviews.js`) recomputes the venue's `barberAverageRating` / `barberReviewCount` on every
+review write. A venue doc may set `cancellationHours` (else 24h) for the trust strip.
+Rules tests: `rules-test/reviews.rules.test.mjs`.
+<!-- end REVIEWS -->
+
 ### Not wired to a backend yet
 
 These screens work in `npm run dev` with local mock behaviour and refuse politely in production
 builds. Search for `TODO(backend)`:
 
-- Reviews (`reviews` collection proposed in `src/services/stubs.ts`)
 - Gift cards and promo codes, saved cards
 - Saved venues, interests / area, notification and privacy preferences, inbox read state (stored in
   localStorage; proposed `users` fields in `src/context/UserDataContext.tsx`)
@@ -120,6 +136,21 @@ builds. Search for `TODO(backend)`:
 
 Also placeholders: the map (`TODO(maps)`), the policy wording (`TODO(content)`), Contact support,
 and the privacy policy and terms links. Opening hours are fixed at Mon–Sat 9:00–19:00.
+
+<!-- LOYALTY agent -->
+### Primpy Rewards & Refer a friend
+
+Settings: `functions/loyaltyConfig.js`, mirrored in `src/config/loyalty.ts`. A test fails if the two differ.
+3 pts per £1 paid online by card (`amountPaid` on deposit/full bookings), 1 pt per £1 paid at the venue.
+Points are awarded once a Primpy booking (`source` primpy-web / spotslots-webhook) is completed, or once
+its time has passed and it wasn't cancelled. They are reversed on cancel, no-show, full refund or delete.
+Rewards (default 1,500 pts → £10, 2,500 → £25) and referrals (£5 each when the friend's first booking
+completes; up to 20 rewarded per referrer; new accounts only; one per person; no self-referral) are set there.
+The work happens in `functions/loyalty.js`: the trigger `primpy_loyaltyOnAppointmentWritten`, the hourly
+`primpy_loyaltySweep`, and the callables `primpy_myReferral` / `primpy_claimReferral`. These write
+`loyalty_ledger`, `loyalty_accounts/{uid}`, `loyalty_referral_codes` and `loyalty_referrals`, and only the
+server writes them. `?ref=CODE` is captured by `useReferralCapture` (mounted in App).
+Redemption isn't built yet: see `TODO(spotslots-voucher)` in `redeemReward()`.
 
 ## Build
 

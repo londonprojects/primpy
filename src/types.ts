@@ -68,6 +68,16 @@ export interface Venue {
   spotSlotsTourId?: string;
   /** Built-in fictional example (shown only when there are no real venues); not bookable. */
   example?: boolean;
+  // --- SUPPLY agent: multi-city + claim your listing ---
+  /** City slug from src/config/cities.ts (derived from the venue doc; default "london"). */
+  citySlug?: string;
+  /** Imported by the listing API and not yet claimed by its owner: show "Is this your business?". */
+  claimable?: boolean;
+  // --- end SUPPLY ---
+  // --- REVIEWS agent ---
+  /** Free cancellation window in hours from the venue doc (`cancellationHours`); absent = site default. */
+  cancellationHours?: number;
+  // --- end REVIEWS ---
 }
 
 export type AppointmentStatus = 'scheduled' | 'completed' | 'cancelled' | 'no-show';
@@ -97,15 +107,27 @@ export interface Appointment {
   createdAt?: string;
 }
 
+// --- REVIEWS agent: a `reviews` doc (shared with Snip; see src/services/reviews.ts) ---
 export interface Review {
   id: string;
+  /** Venue uid — stored as `barberId`. */
   venueId: string;
+  /** Author uid — stored as `customerId` (and `userId`). */
   userId: string;
+  /** Booking reviewed; '' on older Snip reviews that don't say. */
   appointmentId: string;
   authorName: string;
   treatment: string;
+  /** 1–5. */
   rating: number;
+  /** 0 = not rated. Older Snip reviews have none. */
   aspects: { clean: number; value: number; punct: number };
   text: string;
+  /** ISO time; '' when unknown. */
   createdAt: string;
+  /** Posted by the customer of a past booking at this venue (doc id == booking id, checked by the rules). */
+  verified: boolean;
+  /** The venue's public answer. */
+  reply?: { text: string; at: string };
 }
+// --- end REVIEWS ---

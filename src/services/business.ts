@@ -3,6 +3,7 @@ import { httpsCallable } from 'firebase/functions';
 import { authReady, db, functions } from '../firebase';
 import { invalidateVenuesCache, mapVenue } from './venues';
 import type { Venue } from '../types';
+import { DAY_KEYS, type CustomerProfile, type OpeningHours, type TimeOff } from './businessStats';
 
 export interface VenueProfileForm {
   shopName: string;
@@ -254,4 +255,59 @@ export async function claimVenuePreview(venueId: string, token: string) {
   const { data } = await claimVenuePreviewFn({ venueId, token });
   invalidateVenuesCache();
   return data;
+}
+
+/* ---------- Venue tools (VENUETOOLS): hours, time off, client names ---------- */
+
+/** The venue's opening hours and time off (both on its own `users` doc). */
+export async function fetchVenueSchedule(uid: string): Promise<{ openingHours: OpeningHours; timeOff: TimeOff[] }> {
+  await authReady();
+  const snap = await getDoc(doc(db, 'users', uid));
+  const d = (snap.exists() ? snap.data() : {}) as Record<string, unknown>;
+  const raw = d.openingHours && typeof d.openingHours === 'object' && !Array.isArray(d.openingHours) ? (d.openingHours as Record<string, unknown>) : {};
+  const openingHours: OpeningHours = {};
+  for (const k of DAY_KEYS) if (typeof raw[k] === 'string') openingHours[k] = raw[k] as string;
+  const timeOff: TimeOff[] = (Array.isArray(d.timeOff) ? d.timeOff : [])
+    .map((t) => (t ?? {}) as Record<string, unknown>)
+    .filter((t) => typeof t.start === 'string' && typeof t.end === 'string')
+    .map((t) => ({ start: t.start as string, end: t.end as string, reason: str(t.reason) || undefined }));
+  return { openingHours, timeOff };
+}
+
+/** Save all seven days ('HH:MM-HH:MM' or 'closed'). The time picker and booking functions respect them. */
+export async function saveOpeningHours(uid: string, hours: OpeningHours): Promise<void> {
+  await setDoc(doc(db, 'users', uid), { openingHours: hours }, { merge: true });
+  invalidateVenuesCache();
+}
+
+/** Replace the time-off list. Reasons are visible to signed-in users (venue docs are readable), so keep them short. */
+export async function saveTimeOff(uid: string, timeOff: TimeOff[]): Promise<void> {
+  const clean = timeOff
+    .filter((t) => t.start < t.end)
+    .sort((a, b) => a.start.localeCompare(b.start))
+    .slice(0, 200)
+    .map((t) => ({ start: t.start, end: t.end, reason: (t.reason ?? '').trim().slice(0, 60) }));
+  await setDoc(doc(db, 'users', uid), { timeOff: clean }, { merge: true });
+}
+
+/** Names and contact details for the venue's customers (any signed-in user may read `users` docs). */
+export async function fetchCustomerProfiles(ids: string[]): Promise<Map<string, CustomerProfile>> {
+  await authReady();
+  const out = new Map<string, CustomerProfile>();
+  const unique = [...new Set(ids.filter((id) => id && !id.includes('/')))].slice(0, 500);
+  for (let i = 0; i < unique.length; i += 25) {
+    const chunk = unique.slice(i, i + 25);
+    const snaps = await Promise.all(chunk.map((id) => getDoc(doc(db, 'users', id)).catch(() => null)));
+    snaps.forEach((snap, j) => {
+      if (!snap?.exists()) return;
+      const d = snap.data() as Record<string, unknown>;
+      const email = str(d.email);
+      out.set(chunk[j], {
+        name: str(d.displayName) || str(d.name) || (email ? email.split('@')[0] : '') || 'Customer',
+        email: email || undefined,
+        phone: str(d.phone) || str(d.phoneNumber) || undefined,
+      });
+    });
+  }
+  return out;
 }

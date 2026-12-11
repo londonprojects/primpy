@@ -4,7 +4,10 @@ import { useSearchParams } from 'react-router-dom';
 import { categories, categoryById } from '../config/categories';
 import { useVenues } from '../hooks/useVenues';
 import { useNarrow } from '../hooks/useMedia';
-import { fromPrice } from '../services/venues';
+import { fromPrice, realVenueCounts, venuesInCity } from '../services/venues';
+import { useCity } from '../hooks/useCity';
+import CityPicker from '../components/CityPicker';
+import CityComingSoon from '../components/CityComingSoon';
 import { ResultRow } from '../components/VenueCards';
 import MapPanel from '../components/MapPanel';
 import { ErrorCard, ExamplesNote, ResultSkeleton, Segmented } from '../components/ui';
@@ -31,7 +34,11 @@ function queryCategory(q: string): string | null {
 export default function SearchPage() {
   const [params, setParams] = useSearchParams();
   const narrow = useNarrow();
-  const { venues, loading, error, retry } = useVenues();
+  const { venues: allVenues, loading, error, retry } = useVenues();
+  // City (SUPPLY): ?city= wins, else the remembered choice, else London.
+  const { city, setCity } = useCity();
+  const venues = useMemo(() => venuesInCity(allVenues, city.slug), [allVenues, city.slug]);
+  const counts = useMemo(() => realVenueCounts(allVenues), [allVenues]);
 
   const category = params.get('category') ?? '';
   const sort: Sort = params.get('sort') === 'price' ? 'price' : 'rating';
@@ -102,7 +109,7 @@ export default function SearchPage() {
   };
 
   // Brief skeleton whenever the filters change.
-  const filterKey = `${urlQ}|${urlArea}|${category}|${sort}`;
+  const filterKey = `${urlQ}|${urlArea}|${category}|${sort}|${city.slug}`;
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -165,7 +172,7 @@ export default function SearchPage() {
   const count =
     `${results.length} venue${results.length === 1 ? '' : 's'}` +
     (category ? ` for ${catName}` : '') +
-    (urlArea ? ` in ${urlArea}` : '') +
+    (urlArea ? ` in ${urlArea}` : ` in ${city.name}`) +
     (WHEN_LABEL[when] ? ` · ${WHEN_LABEL[when]}` : '');
 
   const mappable = results.filter((v) => v.coordinate).length;
@@ -183,13 +190,17 @@ export default function SearchPage() {
     setQ('');
     setArea('');
     typed.current = '';
-    setParams(new URLSearchParams(), { replace: true });
+    setParams(new URLSearchParams({ city: city.slug }), { replace: true });
   };
 
   const controls = (
     <form className="row" style={{ gap: 8 }} onSubmit={submit} role="search">
       <input className="input h48" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" enterKeyHint="search" autoFocus={narrow} aria-label="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', padding: '0 16px' }} />
-      <input className="input h48" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" enterKeyHint="search" aria-label="Area" style={{ flex: '1 1 140px', width: 'auto', padding: '0 16px' }} />
+      <CityPicker value={city.slug} onChange={(slug) => { setCity(slug); setParam({ city: slug }); }} counts={loading ? undefined : counts} />
+      <input className="input h48" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" list="search-areas" enterKeyHint="search" aria-label="Area" style={{ flex: '1 1 140px', width: 'auto', padding: '0 16px' }} />
+      <datalist id="search-areas">
+        {city.areas.map((a) => <option key={a} value={a} />)}
+      </datalist>
       <Segmented options={[['rating', 'Top rated'], ['price', 'Cheapest']]} value={sort} onChange={(s) => setParam({ sort: s === 'price' ? 'price' : '' })} />
       {narrow && (
         <button type="submit" className="btn btn-ink h48" style={{ marginLeft: 'auto' }}>
@@ -222,7 +233,7 @@ export default function SearchPage() {
               </svg>
               <span className="sum-text">
                 {urlQ || catName || 'Any treatment'}
-                <span> · {urlArea || 'Anywhere'} · {sortLabel}</span>
+                <span> · {urlArea ? `${urlArea}, ${city.name}` : city.name} · {sortLabel}</span>
               </span>
               <span className="sum-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
@@ -252,6 +263,8 @@ export default function SearchPage() {
               <ErrorCard title="We couldn't load venues" text="Check your connection and try again. Your filters are saved." onRetry={retry} />
             ) : busy ? (
               [0, 1, 2].map((i) => <ResultSkeleton key={i} />)
+            ) : venues.length === 0 ? (
+              <CityComingSoon city={city} compact />
             ) : results.length === 0 ? (
               <div className="empty">
                 <div className="empty-title">{urlQ ? `No venues match “${urlQ}”` : 'No venues match these filters'}</div>

@@ -1,6 +1,6 @@
 /**
  * Tiny localStorage wrapper for features that have no backend yet
- * (saved venues, preferences, inbox read state, wallet, reviews).
+ * (saved venues, preferences, inbox read state, wallet).
  * Every caller is marked TODO with the Firestore shape it should move to.
  */
 const PREFIX = 'primpy:';

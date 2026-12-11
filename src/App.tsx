@@ -32,8 +32,21 @@ import BusinessBookingsPage from './pages/business/BusinessBookingsPage';
 import BusinessTreatmentsPage from './pages/business/BusinessTreatmentsPage';
 import BusinessProfilePage from './pages/business/BusinessProfilePage';
 import BusinessPayoutsPage from './pages/business/BusinessPayoutsPage';
+// VENUETOOLS: calendar, clients, insights, hours & time off, reviews
+import BusinessCalendarPage from './pages/business/BusinessCalendarPage';
+import BusinessClientsPage from './pages/business/BusinessClientsPage';
+import BusinessInsightsPage from './pages/business/BusinessInsightsPage';
+import BusinessHoursPage from './pages/business/BusinessHoursPage';
+import BusinessReviewsPage from './pages/business/BusinessReviewsPage';
 import { bookUrl } from './utils/booking';
 import { loadSpotSlots, PRIMPY_COMPANY_ID } from './services/spotSlots';
+import { ReferralCapture } from './hooks/useReferralCapture'; // LOYALTY agent: ?ref=CODE capture + claim
+// --- SUPPLY agent: city landings, for-business, claim your listing ---
+import CityPage from './pages/CityPage';
+import ForBusinessPage from './pages/ForBusinessPage';
+import ClaimListingPage from './pages/ClaimListingPage';
+import AdminClaimsPage from './pages/AdminClaimsPage';
+// --- end SUPPLY ---
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -70,11 +83,18 @@ export default function App() {
   return (
     <div className="app">
       <ScrollToTop />
+      <ReferralCapture /> {/* LOYALTY agent */}
       <Header />
       <main className="main">
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/c/:category" element={<CategoryPage />} />
+          {/* SUPPLY agent */}
+          <Route path="/city/:slug" element={<CityPage />} />
+          <Route path="/for-business" element={<ForBusinessPage />} />
+          <Route path="/claim/:id" element={<ClaimListingPage />} />
+          <Route path="/admin/claims" element={<AdminClaimsPage />} />
+          {/* end SUPPLY */}
           <Route path="/search" element={<SearchPage />} />
           <Route path="/venue/:id" element={<VenuePage />} />
           <Route path="/preview/:id" element={<PreviewVenuePage />} />
@@ -100,11 +120,18 @@ export default function App() {
 
           {/* Business (venue) side */}
           <Route path="/business/signup" element={<BusinessSignupPage />} />
-          <Route path="/business" element={<Navigate to="/business/bookings" replace />} />
+          <Route path="/business" element={<Navigate to="/business/calendar" replace />} /> {/* VENUETOOLS: was /business/bookings */}
           <Route path="/business/bookings" element={<BusinessRoute><BusinessBookingsPage /></BusinessRoute>} />
           <Route path="/business/treatments" element={<BusinessRoute><BusinessTreatmentsPage /></BusinessRoute>} />
           <Route path="/business/profile" element={<BusinessRoute><BusinessProfilePage /></BusinessRoute>} />
           <Route path="/business/payouts" element={<BusinessRoute><BusinessPayoutsPage /></BusinessRoute>} />
+          {/* VENUETOOLS */}
+          <Route path="/business/calendar" element={<BusinessRoute><BusinessCalendarPage /></BusinessRoute>} />
+          <Route path="/business/clients" element={<BusinessRoute><BusinessClientsPage /></BusinessRoute>} />
+          <Route path="/business/insights" element={<BusinessRoute><BusinessInsightsPage /></BusinessRoute>} />
+          <Route path="/business/hours" element={<BusinessRoute><BusinessHoursPage /></BusinessRoute>} />
+          <Route path="/business/reviews" element={<BusinessRoute><BusinessReviewsPage /></BusinessRoute>} />
+          {/* /VENUETOOLS */}
 
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

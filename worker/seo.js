@@ -7,8 +7,10 @@
  *   (Ahrefs, AI crawlers) see real content and links. React's createRoot replaces that markup on load.
  * - generates /sitemap.xml from PAGE_SEO
  */
-import { ORIGIN, SITE_NAME, PAGE_SEO, INDEXABLE_PATHS, HOME_HERO, BUSINESS_SIGNUP } from '../src/config/siteContent.ts';
+import { ORIGIN, SITE_NAME, PAGE_SEO, INDEXABLE_PATHS, HOME_HERO, BUSINESS_SIGNUP, FOR_BUSINESS } from '../src/config/siteContent.ts';
 import { categories } from '../src/config/categories.ts';
+import { cities } from '../src/config/cities.ts';
+import { FOR_BUSINESS_STEPS, FOR_BUSINESS_FAQ } from '../src/config/forBusiness.ts';
 
 const CANONICAL_HOST = new URL(ORIGIN).hostname;
 const OUR_HOSTS = new Set([CANONICAL_HOST, `www.${CANONICAL_HOST}`]);
@@ -50,7 +52,30 @@ const categoryList = (skip) =>
     .map((c) => `<li>${link(`/c/${c.id}`, c.name)}: ${esc(c.blurb)}</li>`)
     .join('')}</ul>`;
 
+// SUPPLY: city landings and /for-business.
+const cityList = (skip) =>
+  `<ul>${cities.filter((c) => `/city/${c.slug}` !== skip).map((c) => `<li>${link(`/city/${c.slug}`, c.name)}</li>`).join('')}</ul>`;
+
+function supplyBody(path) {
+  const city = cities.find((c) => `/city/${c.slug}` === path);
+  if (city) {
+    return `<h2>Treatments in ${esc(city.name)}</h2>${categoryList()}`
+      + `<h2>Areas</h2><p>${esc(city.areas.join(', '))}</p>`
+      + `<h2>Other cities</h2>${cityList(path)}`
+      + `<p>Own a salon in ${esc(city.name)}? ${link('/for-business', 'List it on Primpy')}</p>`;
+  }
+  if (path === '/for-business') {
+    return `<h2>How it works</h2><ol>${FOR_BUSINESS_STEPS.map((s) => `<li><strong>${esc(s.title)}</strong> ${esc(s.text)}</li>`).join('')}</ol>`
+      + `<h2>Pricing</h2><p>${esc(FOR_BUSINESS.intro)}</p>`
+      + `<h2>Questions</h2>${FOR_BUSINESS_FAQ.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join('')}`
+      + `<p>${link('/business/signup', 'Create a business account')}</p>`;
+  }
+  return null;
+}
+
 function mainBody(path) {
+  const supply = supplyBody(path);
+  if (supply !== null) return supply;
   if (path === '/') {
     return `<h2>Browse by treatment</h2>${categoryList()}`
       + `<h2>${esc(BUSINESS_SIGNUP.h1)}</h2><p>${esc(BUSINESS_SIGNUP.intro)} ${link('/business/signup', 'For business')}</p>`;
@@ -67,11 +92,11 @@ function mainBody(path) {
 }
 
 export function shellHtml(path, seo) {
-  const nav = categories.map((c) => link(`/c/${c.id}`, c.name)).join('') + link('/business/signup', 'For business');
+  const nav = categories.map((c) => link(`/c/${c.id}`, c.name)).join('') + link('/for-business', 'For business');
   return `${SHELL_CSS}<div class="ssr">
 <header>${link('/', SITE_NAME)}<nav aria-label="Main">${nav}</nav></header>
 <main><h1>${esc(seo.h1)}</h1><p>${esc(seo.intro)}</p>${mainBody(path)}</main>
-<footer><p>${link('/', SITE_NAME)}: ${esc(HOME_HERO.intro)}</p></footer>
+<footer><p>${link('/', SITE_NAME)}: ${esc(HOME_HERO.intro)}</p><p>Cities: ${cities.map((c) => link(`/city/${c.slug}`, c.name)).join(' · ')} · ${link('/business/signup', 'Business sign-up')}</p></footer>
 </div>`;
 }
 

@@ -1,12 +1,11 @@
 /**
- * Features designed in v3 that have no backend yet: gift cards, promo codes,
- * saved cards and reviews. In development (`npm run dev`) they behave like the
+ * Features designed in v3 that have no backend yet: gift cards, promo codes
+ * and saved cards (reviews now live in ./reviews.ts). In development (`npm run dev`) they behave like the
  * prototype so every screen can be clicked through. In a production build
  * they refuse with a friendly message instead of pretending to work.
  *
  * TODO(backend): replace each function with a real call and delete this file.
  */
-import type { Review } from '../types';
 import { readLocal, writeLocal } from './localStore';
 
 const DEMO = import.meta.env.DEV;
@@ -74,29 +73,4 @@ export function savedCards(userId: string): { cards: SavedCard[]; defaultId: str
 
 export function saveCards(userId: string, value: { cards: SavedCard[]; defaultId: string | null }) {
   writeLocal(`cards:${userId}`, value);
-}
-
-/* ---------- Reviews ---------- */
-// TODO(backend): `reviews` collection { venueId, userId, appointmentId, authorName, treatment,
-// rating, aspects: { clean, value, punct }, text, createdAt }, and roll the average into the
-// venue's `barberAverageRating` / `barberReviewCount` with a Cloud Function.
-
-export function fetchVenueReviews(venueId: string): Review[] {
-  return readLocal<Review[]>('reviews', []).filter((r) => r.venueId === venueId);
-}
-
-export function reviewedAppointmentIds(userId: string): string[] {
-  return readLocal<Review[]>('reviews', [])
-    .filter((r) => r.userId === userId)
-    .map((r) => r.appointmentId);
-}
-
-export async function createReview(review: Omit<Review, 'id' | 'createdAt'>): Promise<void> {
-  if (!DEMO) throw new NotAvailableError('Reviews');
-  await wait();
-  const all = readLocal<Review[]>('reviews', []);
-  writeLocal('reviews', [
-    { ...review, id: `r${Date.now()}`, createdAt: new Date().toISOString() },
-    ...all,
-  ]);
 }

@@ -2,6 +2,10 @@ import { useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { categoryById } from '../config/categories';
 import { useVenues } from '../hooks/useVenues';
+import { useCity } from '../hooks/useCity';
+import { realVenueCounts, venuesInCity } from '../services/venues';
+import CityPicker from '../components/CityPicker';
+import CityComingSoon from '../components/CityComingSoon';
 import { SlotCard } from '../components/VenueCards';
 import { CardSkeleton, Empty, ErrorCard, ExamplesNote } from '../components/ui';
 import { money } from '../utils/format';
@@ -11,7 +15,10 @@ export default function CategoryPage() {
   const { category = '' } = useParams();
   const navigate = useNavigate();
   const cat = categoryById(category);
-  const { venues, loading, error, retry } = useVenues();
+  const { venues: allVenues, loading, error, retry } = useVenues();
+  const { city, setCity } = useCity();
+  const venues = useMemo(() => venuesInCity(allVenues, city.slug), [allVenues, city.slug]);
+  const counts = useMemo(() => realVenueCounts(allVenues), [allVenues]);
 
   const catVenues = useMemo(() => venues.filter((v) => v.categories.includes(category)), [venues, category]);
 
@@ -39,7 +46,7 @@ export default function CategoryPage() {
           </button>
           <div className="hero-text">
             <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--teal-soft)', marginBottom: 8 }}>
-              {loading ? '…' : `${catVenues.length} venue${catVenues.length === 1 ? '' : 's'}`} in London
+              {loading ? '…' : `${catVenues.length} venue${catVenues.length === 1 ? '' : 's'}`} in {city.name}
             </div>
             <h1 className="h-venue">{cat.name}</h1>
             <p style={{ margin: '10px 0 0', fontSize: 17, maxWidth: 560 }}>{cat.blurb}</p>
@@ -68,9 +75,12 @@ export default function CategoryPage() {
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 18 }}>
           <h2 className="h-card" style={{ fontSize: 24 }}>Venues</h2>
-          <button className="btn-text" onClick={() => navigate(`/search?category=${cat.id}`)}>
-            Filter &amp; map
-          </button>
+          <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+            <CityPicker value={city.slug} onChange={setCity} counts={loading ? undefined : counts} />
+            <button className="btn-text" onClick={() => navigate(`/search?category=${cat.id}&city=${city.slug}`)}>
+              Filter &amp; map
+            </button>
+          </div>
         </div>
         {error ? (
           <ErrorCard title="We couldn't load venues" text="Check your connection and try again." onRetry={retry} />
@@ -78,8 +88,10 @@ export default function CategoryPage() {
           <div className="grid-cards">
             {[0, 1, 2].map((i) => <CardSkeleton key={i} />)}
           </div>
+        ) : venues.length === 0 ? (
+          <CityComingSoon city={city} />
         ) : catVenues.length === 0 ? (
-          <Empty title={`No ${cat.name.toLowerCase()} venues yet`} text="Try another category or search everything." cta="Explore venues" onCta={() => navigate('/search')} />
+          <Empty title={`No ${cat.name.toLowerCase()} venues yet`} text="Try another category or search everything." cta="Explore venues" onCta={() => navigate(`/search?city=${city.slug}`)} />
         ) : (
           <>
             {catVenues.some((v) => v.example) && <ExamplesNote />}

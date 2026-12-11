@@ -7,8 +7,12 @@ import { AuthProvider } from './context/AuthContext';
 import { UserDataProvider } from './context/UserDataContext';
 import { UiProvider } from './context/UiContext';
 import { AnalyticsPreference, startAnalytics } from './analytics';
+// PWA + store apps (agent APP): service worker, install prompt, push
+import { startPwa } from './pwa/registerSW';
+import PwaRoot from './pwa/PwaRoot';
 
 startAnalytics();
+startPwa();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -18,6 +22,7 @@ createRoot(document.getElementById('root')!).render(
           <AnalyticsPreference />
           <UiProvider>
             <App />
+            <PwaRoot />
           </UiProvider>
         </UserDataProvider>
       </AuthProvider>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { deleteMyReviews } from '../services/reviews';
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
 import { cancelAppointment } from '../services/appointments';
@@ -41,7 +42,10 @@ export default function PrivacyPage() {
     setDelErr('');
     try {
       await deleteAccount(async () => {
-        await Promise.all(bookings.filter(isUpcoming).map((b) => cancelAppointment(b.id)));
+        await Promise.all([
+          ...bookings.filter(isUpcoming).map((b) => cancelAppointment(b.id)),
+          deleteMyReviews(user.id), // REVIEWS agent
+        ]);
       });
       navigate('/');
     } catch (e) {

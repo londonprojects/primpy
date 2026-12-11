@@ -9,6 +9,7 @@ import { LoginGate, Spinner, ToggleRow } from '../components/ui';
 import { displayStatus, isUpcoming } from '../utils/booking';
 import { authErrorMessage } from '../utils/authError';
 import { money } from '../utils/format';
+import PushSettings from '../pwa/PushSettings';
 
 export const PREFS: ['remind' | 'sms' | 'offers', string, string][] = [
   ['remind', 'Appointment reminders', 'Email the day before'],
@@ -178,6 +179,8 @@ export default function AccountPage() {
           <ToggleRow key={k} label={label} desc={desc} on={extras.prefs[k]} last={i === PREFS.length - 1} onToggle={() => updateExtras({ prefs: { ...extras.prefs, [k]: !extras.prefs[k] } })} />
         ))}
       </div>
+
+      <PushSettings uid={user.id} />
 
       <div className="card" style={{ padding: '6px clamp(18px,3vw,28px)', marginBottom: 16, display: 'flex', flexDirection: 'column' }}>
         {link('Saved venues', `${extras.savedVenueIds.length} saved ›`, '/saved')}
