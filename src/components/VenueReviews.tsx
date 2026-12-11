@@ -105,7 +105,8 @@ export default function VenueReviews({ venue }: { venue: Venue }) {
 
   // The venue doc's summary (kept by a Cloud Function) covers every review; the list holds what loaded.
   const total = Math.max(venue.totalReviews, sum.count);
-  const avg = sum.count ? sum.average.toFixed(1) : ratingText(venue);
+  // Prefer the venue doc's average (covers every review) unless it's missing or behind the list.
+  const avg = venue.rating > 0 && venue.totalReviews >= sum.count ? ratingText(venue) : sum.average.toFixed(1);
 
   if (sum.count === 0)
     return (
