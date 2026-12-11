@@ -157,3 +157,65 @@ Redemption isn't built yet: see `TODO(spotslots-voucher)` in `redeemReward()`.
 ```bash
 npm run build && npm run preview
 ```
+
+<!-- SUPPLY agent -->
+## Cities, venue supply and claiming (SUPPLY)
+
+**Cities.** `src/config/cities.ts` lists the cities (London first, then Manchester, Birmingham, Bristol,
+Edinburgh, Leeds, Glasgow, Liverpool) with a map centre, areas and postcode areas. A venue's city comes
+from its doc: a `city` field, else `barberAddressCity` / `barberAddressRegion` (a city or one of its
+areas), else the postcode (`postcode`, or a full postcode in the address), else London. The chosen city
+is `?city=` or the last choice (localStorage `primpy:city`); home, category and search are filtered by
+it, and `/city/:slug` is an indexable landing page (head tags + crawler HTML in `worker/seo.js`). A city
+with no venues shows "Primpy is coming to {city}" with a form that writes a create-only
+`venue_suggestions` doc (read them in the Firebase console). The built-in example venues are London-only
+and disappear once London has 5 real venues.
+
+**For business.** `/for-business` is the venue landing page (copy in `src/config/forBusiness.ts`).
+The price is a **placeholder** (`FOR_BUSINESS.pricingPlaceholder` in `src/config/siteContent.ts`,
+`TODO(owner-pricing)`): confirm it before launch.
+
+**Claim your listing.** Venues imported by the listing API with status `listed` have no owner account.
+Their pages show "Is this your business? Claim it" (`src/components/ClaimListingLink.tsx`) →
+`/claim/:id` files a `venue_claim_requests` doc → a Primpy admin (role `admin`) reviews it at
+`/admin/claims` (verify the claimant, e.g. call the venue) → **Approve** calls `primpy_reviewVenueClaim`,
+which stores a hashed one-time token on the listing and emails the claimant a `/claim/:id?token=…` link
+(valid 14 days; also shown to the admin) → the claimant logs in **with the same email** and
+`primpy_claimListedVenue` moves the listing (and its bookings) onto their own `users/{uid}` doc. The old
+doc is marked `listingStatus: 'claimed'`, `claimedBy: uid`, and `/venue/<old id>` follows it. The
+listing stays live throughout. (Status `preview` listings keep using the private preview link flow.)
+
+**Bulk import.** `scripts/import-venues.mjs` reads a CSV and calls the listing API one venue at a time:
+
+```bash
+node scripts/import-venues.mjs scripts/sample-venues.csv --dry-run --default-email listings@primpy.app
+PRIMPY_LISTING_API_URL=https://europe-west2-currentlyremote-snip.cloudfunctions.net/primpy_upsertVenueListing \
+PRIMPY_LISTING_API_KEY=… node scripts/import-venues.mjs venues.csv --default-email listings@primpy.app
+```
+
+Columns: `name,address,postcode,city,phone,website,category,treatments` (+ optional `email`, `area`,
+`bio`, `status`). `treatments` is `Name|minutes|price;Name|minutes|price` and every treatment gets the
+row's `category`. Rows are checked with the API's own validator (`functions/venueListingApi.js`) and a
+report is printed; `--dry-run` stops there. Sending stays under the API's 60 calls/hour (`--per-hour`,
+default 55), waits out `429 Retry-After`, retries network/5xx errors, and writes ids, URLs and any
+preview links to `import-results-*.json`. The API needs a contact email per venue (booking alerts go
+there until the owner claims it): add an `email` column or pass `--default-email`. Re-running updates
+venues matched by name + postcode instead of duplicating them. Options: `--status listed|preview`,
+`--source`, `--limit`, `--out`.
+<!-- end SUPPLY -->
+
+<!-- APP: PWA, push reminders, store apps -->
+## Installable app, push reminders and store apps
+
+- **PWA**: `public/manifest.webmanifest`, `public/sw.js` (the site's single service worker: offline shell,
+  hashed-asset caching, never caches Firestore/API calls; also receives FCM web push), `src/pwa/*`
+  (registration, install prompt, push). Icons: `npm run icons` (renders `public/favicon.svg` with Playwright).
+- **Push**: opt-in after booking (ConfirmationPage) and in Account → Push notifications. Device tokens and the
+  `marketingPush` opt-in live in `users/{uid}/private/push` (owner-only). Web push needs
+  `VITE_FIREBASE_VAPID_KEY`; without it the push UI is hidden. Functions (`functions/push.js`):
+  `primpy_sendBookingReminders` (every 15 min: ~24h and ~2h before, Europe/London, idempotent via
+  `appointments.remindersSent`, prunes dead tokens) and `primpy_sendLastMinuteSlot` (callable, venue or admin
+  claim; no venue UI yet).
+- **Store apps**: Capacitor 8 (`capacitor.config.ts`, `android/`, `ios/`); `npm run cap:sync | cap:android | cap:ios`.
+  Setup, Firebase/APNs config and store checklist: [docs/MOBILE_APPS.md](docs/MOBILE_APPS.md).
+<!-- end APP -->

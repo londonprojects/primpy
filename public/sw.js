@@ -135,7 +135,8 @@ async function staleWhileRevalidate(event, cacheName) {
   const cached = await caches.match(request);
   const network = fetch(request)
     .then(async (res) => {
-      if (res.ok) {
+      // Google Fonts CSS is loaded without CORS, so it comes back opaque; it's tiny and worth having offline.
+      if (res.ok || (res.type === 'opaque' && new URL(request.url).hostname === 'fonts.googleapis.com')) {
         const cache = await caches.open(cacheName);
         await cache.put(request, res.clone());
         trim(cacheName, MAX_RUNTIME);
