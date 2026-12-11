@@ -28,6 +28,7 @@ import {
 } from './venueListingApi.js'
 import {
   SpotSlotsApiError,
+  serviceExternalRef,
   syncServiceToSpotSlots,
 } from './spotSlotsSync.js'
 import {
@@ -398,7 +399,13 @@ export const primpy_syncServiceToSpotSlots = onCall(
           { ...svc, id: svcId, title: svc.title || svc.name },
           { apiKey },
         )
-        services[i] = { ...svc, id: svcId, spotExperienceId: synced.spotExperienceId }
+        // spotBookingEnabled: whether customers can actually book and pay on Spot Slots.
+        services[i] = {
+          ...svc,
+          id: svcId,
+          spotExperienceId: synced.spotExperienceId,
+          spotBookingEnabled: synced.bookingEnabled === true,
+        }
         changed = true
         await db.collection(SPOT_EXPERIENCE_MAP_COLLECTION).doc(synced.spotExperienceId).set({
           businessId,
@@ -415,12 +422,13 @@ export const primpy_syncServiceToSpotSlots = onCall(
           spotExperienceId: err instanceof SpotSlotsApiError ? err.spotExperienceId : null,
         })
         if (err instanceof SpotSlotsApiError && err.spotExperienceId) {
-          services[i] = { ...svc, id: svcId, spotExperienceId: err.spotExperienceId }
+          // On Spot Slots as a draft (e.g. payouts not set up): not bookable yet.
+          services[i] = { ...svc, id: svcId, spotExperienceId: err.spotExperienceId, spotBookingEnabled: false }
           changed = true
           await db.collection(SPOT_EXPERIENCE_MAP_COLLECTION).doc(err.spotExperienceId).set({
             businessId,
             serviceId: svcId,
-            externalRef: `primpy-biz-${businessId}-svc-${svcId}`,
+            externalRef: serviceExternalRef(businessId, svcId),
             updatedAt: new Date().toISOString(),
           })
         }

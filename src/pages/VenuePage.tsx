@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVenue } from '../hooks/useVenues';
 import { fetchVenueReviews } from '../services/stubs';
-import { PRIMPY_COMPANY_ID, openSpotSlotsService } from '../services/spotSlots';
+import { PRIMPY_COMPANY_ID, isSpotBookable, openSpotSlotsService, spotCheckoutIds } from '../services/spotSlots';
 import { useUserData } from '../context/UserDataContext';
 import type { Review, Treatment, Venue } from '../types';
 import { ExampleBadge, ratingText } from '../components/VenueCards';
@@ -83,19 +83,20 @@ export default function VenuePage() {
   const dur = items.reduce((a, t) => a + t.duration, 0);
   const saved = isSaved(venue.id);
   const closedToday = isClosed(todayISO());
-  const selectedSpotExperienceId = items.length === 1 ? items[0].spotExperienceId : null;
+  // Every chosen treatment bookable on Spot Slots: one card checkout where each gets its own day and time.
+  const checkoutIds = spotCompany ? spotCheckoutIds(items) : null;
 
   const bookService = (t: Treatment) => {
-    if (venue.example || !spotCompany || !t.spotExperienceId) return;
+    if (venue.example || !spotCompany || !isSpotBookable(t)) return;
     setSpotBooked(false);
     void openSpotSlotsService(t.spotExperienceId, spotCompany);
   };
 
   const openBook = () => {
     if (venue.example) return;
-    if (spotCompany && selectedSpotExperienceId) {
+    if (checkoutIds) {
       setSpotBooked(false);
-      void openSpotSlotsService(selectedSpotExperienceId, spotCompany);
+      void openSpotSlotsService(checkoutIds, spotCompany);
     } else {
       navigate(bookUrl(venue.id, { t: sel }));
     }
@@ -187,7 +188,7 @@ export default function VenuePage() {
           maxWidth={880}
           title={`${items.length} treatment${items.length === 1 ? '' : 's'} · ${money(total)}`}
           sub={`${fmtDur(dur)} · ${venue.name}`}
-          cta={venue.example ? 'Example venue — not bookable' : spotCompany && selectedSpotExperienceId ? 'Book & pay now' : 'Choose time'}
+          cta={venue.example ? 'Example venue — not bookable' : checkoutIds ? 'Book & pay now' : 'Choose time'}
           disabled={venue.example}
           onCta={openBook}
         />
@@ -230,7 +231,7 @@ function Treatments({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(100%,280px),1fr))', gap: 12 }}>
             {g.items.map((t) => {
               const on = sel.includes(t.id);
-              const synced = Boolean(spotCompany && t.spotExperienceId);
+              const synced = Boolean(spotCompany && isSpotBookable(t));
               return (
                 <div
                   key={t.id}

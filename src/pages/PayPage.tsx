@@ -4,7 +4,7 @@ import { useVenue } from '../hooks/useVenues';
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
 import { createAppointment } from '../services/appointments';
-import { PRIMPY_COMPANY_ID, openSpotSlotsService } from '../services/spotSlots';
+import { PRIMPY_COMPANY_ID, openSpotSlotsService, spotCheckoutIds } from '../services/spotSlots';
 import FloatingBar, { BarSpacer } from '../components/FloatingBar';
 import { LoginGate, Spinner } from '../components/ui';
 import { bookUrl, readBookingParams } from '../utils/booking';
@@ -42,7 +42,8 @@ export default function PayPage() {
 
   const total = items.reduce((a, t) => a + t.price, 0);
   const when = whenText(params.d, params.time);
-  const spotExperienceId = !venue.example && PRIMPY_COMPANY_ID && items.length === 1 ? items[0].spotExperienceId : null;
+  // Card checkout on Spot Slots when every chosen treatment is bookable there (each gets its own day and time).
+  const checkoutIds = !venue.example && PRIMPY_COMPANY_ID ? spotCheckoutIds(items) : null;
 
   const confirm = async () => {
     if (creating.current) return;
@@ -93,17 +94,19 @@ export default function PayPage() {
               <div className="muted" style={{ fontSize: 14, marginTop: 2 }}>Nothing to pay today</div>
             </div>
           </div>
-          {spotExperienceId && (
+          {checkoutIds && (
             <button
               className="radio-card"
-              onClick={() => void openSpotSlotsService(spotExperienceId, PRIMPY_COMPANY_ID)}
+              onClick={() => void openSpotSlotsService(checkoutIds, PRIMPY_COMPANY_ID)}
               style={{ textAlign: 'left' }}
             >
               <span className="dot" />
               <div>
-                <div style={{ fontWeight: 700, fontSize: 16 }}>Pay online with Spot Slots</div>
+                <div style={{ fontWeight: 700, fontSize: 16 }}>Pay online by card</div>
                 <div className="muted" style={{ fontSize: 14, marginTop: 2 }}>
-                  Choose your time and pay securely by card
+                  {items.length > 1
+                    ? 'Pick a day and time for each treatment, then pay once'
+                    : 'Choose your time and pay securely'}
                 </div>
               </div>
             </button>
