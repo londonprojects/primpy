@@ -28,8 +28,13 @@ import {
 } from './venueListingApi.js'
 import {
   SpotSlotsApiError,
+  ensureVenuePayee,
+  getVenuePayee,
   serviceExternalRef,
+  startVenuePayeeOnboarding,
   syncServiceToSpotSlots,
+  venuePayeeDashboard,
+  venuePayoutView,
 } from './spotSlotsSync.js'
 import {
   applyWebhookEventIdempotent,
@@ -347,6 +352,41 @@ const SPOT_WEBHOOK_EVENTS_COLLECTION = 'spotWebhookEvents'
 const SPOT_EXPERIENCE_MAP_COLLECTION = 'spotExperienceMap'
 
 /**
+ * The venue a callable acts on: the caller's own, or any venue for an admin.
+ * Returns { businessId, bizRef, biz }.
+ */
+async function venueForCaller(req, { verb }) {
+  const uid = signedInCustomer(req)
+  const d = req.data ?? {}
+  const businessId = typeof d.businessId === 'string' && d.businessId.trim() ? d.businessId.trim() : uid
+  if (businessId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid businessId.')
+
+  if (businessId !== uid) {
+    const callerSnap = await db.doc(`users/${uid}`).get()
+    const callerRole = callerSnap.exists ? callerSnap.get('role') : null
+    if (callerRole !== 'admin') throw new HttpsError('permission-denied', `You can only ${verb} for your own venue.`)
+  }
+
+  const bizRef = db.doc(`users/${businessId}`)
+  const bizSnap = await bizRef.get()
+  if (!bizSnap.exists) throw new HttpsError('failed-precondition', 'Venue not found.')
+  const biz = bizSnap.data()
+  if (!['barber', 'admin'].includes(biz.role)) {
+    throw new HttpsError('failed-precondition', `Only venue accounts can ${verb}.`)
+  }
+  return { businessId, bizRef, biz }
+}
+
+/** The venue's sign-in email (Firebase Auth, not its editable profile), for Stripe's payout setup. */
+async function venueEmail(businessId) {
+  try {
+    return (await getAuth().getUser(businessId)).email || null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Sync one or all bookable services for a venue (`users/{businessId}.barberServices`)
  * to Spot Slots as Experiences, saving each returned `spotExperienceId` back onto the
  * service and recording the reverse lookup in `spotExperienceMap/{spotExperienceId}`.
@@ -357,24 +397,8 @@ const SPOT_EXPERIENCE_MAP_COLLECTION = 'spotExperienceMap'
 export const primpy_syncServiceToSpotSlots = onCall(
   { region: 'europe-west2', secrets: [SPOTSLOTS_API_KEY] },
   async (req) => {
-    const uid = signedInCustomer(req)
     const d = req.data ?? {}
-    const businessId = typeof d.businessId === 'string' && d.businessId.trim() ? d.businessId.trim() : uid
-    if (businessId.includes('/')) throw new HttpsError('invalid-argument', 'Invalid businessId.')
-
-    const callerSnap = await db.doc(`users/${uid}`).get()
-    const callerRole = callerSnap.exists ? callerSnap.get('role') : null
-    if (businessId !== uid && callerRole !== 'admin') {
-      throw new HttpsError('permission-denied', 'You can only sync services for your own venue.')
-    }
-
-    const bizRef = db.doc(`users/${businessId}`)
-    const bizSnap = await bizRef.get()
-    if (!bizSnap.exists) throw new HttpsError('not-found', 'Venue not found.')
-    const biz = bizSnap.data()
-    if (!['barber', 'admin'].includes(biz.role)) {
-      throw new HttpsError('failed-precondition', 'Only venue accounts can sync services.')
-    }
+    const { businessId, bizRef, biz } = await venueForCaller(req, { verb: 'sync services' })
 
     const services = Array.isArray(biz.barberServices) ? biz.barberServices.map((s) => ({ ...s })) : []
     const targetIds = Array.isArray(d.serviceIds) && d.serviceIds.length
@@ -387,6 +411,32 @@ export const primpy_syncServiceToSpotSlots = onCall(
     const results = []
     let changed = false
 
+    // The venue is a Spot Slots payee, and each of its experiences names it, so
+    // Spot Slots holds the venue's share of every booking and pays it once the
+    // venue has set up Stripe payouts. Without that link Spot Slots would pay
+    // the whole booking to Primpy, so nothing is synced until it's in place.
+    let payeeRef
+    try {
+      payeeRef = (await ensureVenuePayee({ id: businessId, ...biz }, { apiKey, email: await venueEmail(businessId) })).ref
+    } catch (err) {
+      const code = err instanceof SpotSlotsApiError ? err.code : 'PAYEE_SETUP_FAILED'
+      console.warn(`[primpy] Spot Slots payee setup failed for ${businessId}`, {
+        code,
+        status: err instanceof SpotSlotsApiError ? err.status : null,
+        message: err instanceof Error ? err.message : String(err),
+      })
+      const error = code === 'SPOTSLOTS_NOT_CONFIGURED'
+        ? err.message
+        : 'Could not set the venue up for payouts on Spot Slots, so treatments weren’t synced. Try again shortly.'
+      return {
+        businessId,
+        results: services
+          .map((svc, i) => ({ svc, svcId: String(svc?.id || `svc-${i}`) }))
+          .filter(({ svc, svcId }) => svc && typeof svc === 'object' && svc.name && (!targetIds || targetIds.has(svcId)))
+          .map(({ svcId }) => ({ serviceId: svcId, ok: false, code, error, spotExperienceId: null })),
+      }
+    }
+
     for (let i = 0; i < services.length; i++) {
       const svc = services[i]
       if (!svc || typeof svc !== 'object' || !svc.name) continue
@@ -397,7 +447,7 @@ export const primpy_syncServiceToSpotSlots = onCall(
         const synced = await syncServiceToSpotSlots(
           { id: businessId, ...biz },
           { ...svc, id: svcId, title: svc.title || svc.name },
-          { apiKey },
+          { apiKey, payeeRef },
         )
         // spotBookingEnabled: whether customers can actually book and pay on Spot Slots.
         services[i] = {
@@ -447,6 +497,55 @@ export const primpy_syncServiceToSpotSlots = onCall(
     }
 
     return { businessId, results }
+  },
+)
+
+const PAYOUT_ACTIONS = new Set(['status', 'setup', 'dashboard'])
+
+/**
+ * The venue's payouts (Business dashboard → Payouts). Spot Slots holds each
+ * venue's share of its card bookings and pays it to the venue's own Stripe
+ * account once the venue has set one up here.
+ *
+ *   { action: 'status' }    → { payout: venuePayoutView | null }
+ *   { action: 'setup' }     → { url, testMode }  Stripe-hosted payout setup (or straight back in test mode)
+ *   { action: 'dashboard' } → { url, testMode }  Stripe Express dashboard (url null in test mode)
+ */
+export const primpy_venuePayouts = onCall(
+  { region: 'europe-west2', secrets: [SPOTSLOTS_API_KEY] },
+  async (req) => {
+    const action = typeof req.data?.action === 'string' ? req.data.action : 'status'
+    if (!PAYOUT_ACTIONS.has(action)) throw new HttpsError('invalid-argument', 'Unknown action.')
+    const { businessId, biz } = await venueForCaller(req, { verb: 'manage payouts' })
+    const apiKey = SPOTSLOTS_API_KEY.value()
+
+    try {
+      if (action === 'status') {
+        return { payout: venuePayoutView(await getVenuePayee(businessId, { apiKey })) }
+      }
+      // Make sure the venue is a payee (and its name/email are current) before linking to Stripe.
+      await ensureVenuePayee({ id: businessId, ...biz }, { apiKey, email: await venueEmail(businessId) })
+      if (action === 'setup') {
+        const back = `${SITE_URL}/business/payouts`
+        return await startVenuePayeeOnboarding(
+          businessId,
+          { returnUrl: `${back}?stripe=done`, refreshUrl: `${back}?stripe=expired` },
+          { apiKey },
+        )
+      }
+      return await venuePayeeDashboard(businessId, { apiKey })
+    } catch (err) {
+      if (err instanceof HttpsError) throw err
+      console.warn(`[primpy] venue payouts ${action} failed for ${businessId}`, {
+        code: err instanceof SpotSlotsApiError ? err.code : 'PAYOUTS_FAILED',
+        status: err instanceof SpotSlotsApiError ? err.status : null,
+        message: err instanceof Error ? err.message : String(err),
+      })
+      const msg = err instanceof SpotSlotsApiError && err.status >= 400 && err.status < 500
+        ? err.message
+        : 'Payouts are unavailable right now. Try again shortly.'
+      throw new HttpsError(err instanceof SpotSlotsApiError && err.status === 503 ? 'unavailable' : 'failed-precondition', msg)
+    }
   },
 )
 

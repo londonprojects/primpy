@@ -2,8 +2,17 @@
  * Server-side sync helper from Primpy services -> Spot Slots Experiences (Model A).
  *
  * Uses Spot Slots API:
- *   POST  /v1/experiences                 (idempotent via externalRef)
+ *   POST  /v1/experiences                 (idempotent via externalRef; carries the venue's payeeRef)
  *   PATCH /v1/experiences/{id}            ({ bookingEnabled: true|false })
+ *   PUT   /v1/payees/{ref}                (the venue as a Spot Slots payee: name, email, share)
+ *   GET   /v1/payees/{ref}                (its Stripe status and what it is owed / was paid)
+ *   POST  /v1/payees/{ref}/onboarding     (Stripe-hosted payout setup link)
+ *   POST  /v1/payees/{ref}/dashboard      (Stripe Express dashboard link)
+ *
+ * Money route: customers pay by card on Spot Slots' platform. Each booking's
+ * company share is split there: VENUE_SHARE_PERCENT to the venue (paid by
+ * Spot Slots once the venue has set up Stripe payouts and a Primpy admin
+ * presses Pay in the Spot Slots console), the rest to Primpy.
  *
  * Pure module with injectable `fetchImpl` so payload shapes, externalRef stability,
  * and error handling can be unit-tested without network or Firebase imports.
@@ -73,6 +82,62 @@ export function parseExternalRef(externalRef) {
   const m = ref.match(/^primpy-biz-(.+?)-svc-(.+)$/) || ref.match(/^primpy-([^-]+)-(.+)$/)
   if (!m) return null
   return { businessId: m[1], serviceId: m[2] }
+}
+
+/** Share of Primpy's Spot Slots payout (what's left after Spot's fee) that goes to the venue. */
+export const VENUE_SHARE_PERCENT = 85
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** Spot Slots payee ref for a venue: `primpy-<businessId>` (a Firebase uid fits well inside 60). */
+export function venuePayeeRef(businessId) {
+  const biz = String(businessId ?? '').trim()
+  const ref = `primpy-${biz}`
+  if (!biz || biz.includes('-') || !EXTERNAL_REF_RE.test(ref)) {
+    throw new SpotSlotsApiError(`Can't build a Spot Slots payee reference for venue "${biz}".`, {
+      status: 400,
+      code: 'INVALID_PAYEE_REF',
+    })
+  }
+  return ref
+}
+
+/** `PUT /v1/payees/{ref}` body for a venue. `email` should come from Firebase Auth, not the profile. */
+export function buildPayeePayload(business, { email = null, sharePercent = VENUE_SHARE_PERCENT } = {}) {
+  let name = String(business?.shopName || business?.name || business?.displayName || '').trim().slice(0, 120)
+  if (name.length < 2) name = 'Primpy venue'
+  const mail = typeof email === 'string' ? email.trim().toLowerCase() : ''
+  return {
+    name,
+    sharePercent,
+    ...(mail && EMAIL_RE.test(mail) ? { email: mail } : {}),
+  }
+}
+
+/**
+ * Pure: what the venue's Payouts tab shows, from a Spot Slots payee. No
+ * Stripe ids or email. `waitingCents` = taken place but not paid out yet
+ * plus still to happen.
+ */
+export function venuePayoutView(payee) {
+  if (!payee || typeof payee !== 'object') return null
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)
+  return {
+    testMode: payee.testMode === true,
+    connected: payee.connected === true,
+    ready: payee.ready === true,
+    detailsSubmitted: payee.detailsSubmitted === true,
+    requirementsDue: n(payee.requirementsDue),
+    sharePercent: typeof payee.sharePercent === 'number' ? payee.sharePercent : VENUE_SHARE_PERCENT,
+    currency: typeof payee.currency === 'string' && payee.currency ? payee.currency.toLowerCase() : 'gbp',
+    readyCents: n(payee.readyCents),
+    readyCount: n(payee.readyCount),
+    upcomingCents: n(payee.upcomingCents),
+    upcomingCount: n(payee.upcomingCount),
+    waitingCents: n(payee.readyCents) + n(payee.upcomingCents),
+    paidCents: n(payee.paidCents),
+    lastPaidAt: typeof payee.lastPaidAt === 'string' ? payee.lastPaidAt : null,
+  }
 }
 
 function parsePriceCents(service) {
@@ -153,7 +218,7 @@ function buildAvailability(business, service, durationMinutes) {
 /**
  * Build the Spot Slots `POST /v1/experiences` payload for a Primpy business + service.
  */
-export function buildExperiencePayload(business, service) {
+export function buildExperiencePayload(business, service, { payeeRef = null } = {}) {
   const bizId = String(business?.id ?? '').trim()
   const svcId = String(service?.id ?? '').trim()
   const bizName = String(business?.name || business?.shopName || business?.displayName || 'Venue').trim()
@@ -191,17 +256,19 @@ export function buildExperiencePayload(business, service) {
         },
       ],
     },
+    // The venue is paid its share of each booking by Spot Slots (see VENUE_SHARE_PERCENT).
+    ...(payeeRef ? { payeeRef } : {}),
   }
 }
 
-async function spotRequest(path, { method, body, apiKey, fetchImpl, apiBase }) {
+async function spotRequest(path, { method, body, apiKey, fetchImpl, apiBase, payoutHint = true }) {
   const res = await fetchImpl(`${apiBase}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 
   let data = null
@@ -215,7 +282,8 @@ async function spotRequest(path, { method, body, apiKey, fetchImpl, apiBase }) {
     const errObj = data?.error && typeof data.error === 'object' ? data.error : null
     const rawMsg = errObj?.message || (typeof data?.error === 'string' ? data.error : '') || `Spot Slots API error (${res.status})`
     const rawCode = errObj?.code || `HTTP_${res.status}`
-    const payoutsMissing = /payout|stripe/i.test(`${rawCode} ${rawMsg}`)
+    // Experience calls: a payout/Stripe error means Primpy's own Spot Slots account isn't set up.
+    const payoutsMissing = payoutHint && /payout|stripe/i.test(`${rawCode} ${rawMsg}`)
     throw new SpotSlotsApiError(
       payoutsMissing
         ? 'Spot Slots payouts are not enabled yet on Primpy’s Spot Slots account. Finish Stripe payout setup in Spot Slots before publishing.'
@@ -238,11 +306,7 @@ async function spotRequest(path, { method, body, apiKey, fetchImpl, apiBase }) {
  * If `PATCH bookingEnabled` fails (e.g. payouts not enabled yet), throws SpotSlotsApiError
  * with `err.spotExperienceId` populated so the caller can still save the draft experience id.
  */
-export async function syncServiceToSpotSlots(
-  business,
-  service,
-  { apiKey, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {},
-) {
+function requireKey(apiKey) {
   const key = typeof apiKey === 'string' ? apiKey.trim() : ''
   if (!key || key === 'none') {
     throw new SpotSlotsApiError('SPOTSLOTS_API_KEY is not configured.', {
@@ -250,8 +314,17 @@ export async function syncServiceToSpotSlots(
       code: 'SPOTSLOTS_NOT_CONFIGURED',
     })
   }
+  return key
+}
 
-  const payload = buildExperiencePayload(business, service)
+export async function syncServiceToSpotSlots(
+  business,
+  service,
+  { apiKey, payeeRef = null, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {},
+) {
+  const key = requireKey(apiKey)
+
+  const payload = buildExperiencePayload(business, service, { payeeRef })
   const created = await spotRequest('/v1/experiences', {
     method: 'POST',
     body: payload,
@@ -290,4 +363,81 @@ export async function syncServiceToSpotSlots(
     bookingEnabled,
     externalRef: payload.externalRef,
   }
+}
+
+/**
+ * Create or update the venue as a Spot Slots payee (idempotent PUT). Call
+ * before syncing its treatments, so each experience can carry its payeeRef.
+ * Returns { ref, payee }.
+ */
+export async function ensureVenuePayee(
+  business,
+  { apiKey, email = null, sharePercent = VENUE_SHARE_PERCENT, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {},
+) {
+  const key = requireKey(apiKey)
+  const ref = venuePayeeRef(business?.id)
+  const data = await spotRequest(`/v1/payees/${encodeURIComponent(ref)}`, {
+    method: 'PUT',
+    body: buildPayeePayload(business, { email, sharePercent }),
+    apiKey: key,
+    fetchImpl,
+    apiBase,
+    payoutHint: false,
+  })
+  return { ref, payee: data?.payee ?? null }
+}
+
+/** The venue's Spot Slots payee (Stripe status, amounts), or null if it isn't one yet. */
+export async function getVenuePayee(businessId, { apiKey, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {}) {
+  const key = requireKey(apiKey)
+  const ref = venuePayeeRef(businessId)
+  try {
+    const data = await spotRequest(`/v1/payees/${encodeURIComponent(ref)}`, { method: 'GET', apiKey: key, fetchImpl, apiBase, payoutHint: false })
+    return data?.payee ?? null
+  } catch (err) {
+    if (err instanceof SpotSlotsApiError && err.status === 404) return null
+    throw err
+  }
+}
+
+/**
+ * A link for the venue to set up (or finish) Stripe payouts. Live: Stripe's
+ * hosted onboarding, which returns to `returnUrl`. Spot Slots test mode: a
+ * ready test account is made at once and the url is `returnUrl` itself.
+ * Returns { url, testMode }.
+ */
+export async function startVenuePayeeOnboarding(
+  businessId,
+  { returnUrl, refreshUrl },
+  { apiKey, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {},
+) {
+  const key = requireKey(apiKey)
+  const ref = venuePayeeRef(businessId)
+  const data = await spotRequest(`/v1/payees/${encodeURIComponent(ref)}/onboarding`, {
+    method: 'POST',
+    body: { returnUrl, refreshUrl },
+    apiKey: key,
+    fetchImpl,
+    apiBase,
+    payoutHint: false,
+  })
+  if (!data?.url || typeof data.url !== 'string') {
+    throw new SpotSlotsApiError('Spot Slots did not return a payout setup link.', { status: 502, code: 'MISSING_ONBOARDING_URL', details: data })
+  }
+  return { url: data.url, testMode: data.testMode === true }
+}
+
+/** A one-time link to the venue's Stripe Express dashboard (null in Spot Slots test mode). */
+export async function venuePayeeDashboard(businessId, { apiKey, fetchImpl = fetch, apiBase = SPOTSLOTS_API_BASE } = {}) {
+  const key = requireKey(apiKey)
+  const ref = venuePayeeRef(businessId)
+  const data = await spotRequest(`/v1/payees/${encodeURIComponent(ref)}/dashboard`, {
+    method: 'POST',
+    body: {},
+    apiKey: key,
+    fetchImpl,
+    apiBase,
+    payoutHint: false,
+  })
+  return { url: typeof data?.url === 'string' ? data.url : null, testMode: data?.testMode === true }
 }
