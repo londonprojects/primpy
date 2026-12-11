@@ -96,7 +96,7 @@ export default function VenuePage() {
         </div>
       </div>
     );
-  if (!venue) return <NotFoundPage />;
+  if (!venue) return <NotFoundPage kind="venue" />;
 
   const items = venue.treatments.filter((t) => sel.includes(t.id));
   const total = items.reduce((a, t) => a + t.price, 0);

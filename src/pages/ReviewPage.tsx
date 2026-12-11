@@ -39,7 +39,7 @@ export default function ReviewPage() {
         <LoginGate title="How was it?" text="Log in to review your visit." />
       </div>
     );
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
   const p = dayParts(a.date);
 
   // Only after the visit, once per booking (the rules enforce both too).

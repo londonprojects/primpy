@@ -52,7 +52,7 @@ export default function BookingPage() {
   };
 
   if (loading) return <Spinner />;
-  if (!venue) return <NotFoundPage />;
+  if (!venue) return <NotFoundPage kind="venue" />;
   if (venue.example) return <Navigate to={`/venue/${venue.id}`} replace />;
   if (params.r && !user) {
     return (

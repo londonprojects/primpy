@@ -14,7 +14,7 @@ export default function ConfirmationPage() {
   const { appointment: a, loading } = useAppointment(id);
 
   if (loading) return <Spinner />;
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
   const p = dayParts(a.date);
 
   return (

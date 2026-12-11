@@ -767,3 +767,9 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
   .claim-head img { width: 56px; height: 56px; }
 }
 /* ---------- /SUPPLY ---------- */
+
+/* ---------- 404 ---------- */
+.nf-code { display: inline-flex; align-items: center; gap: 0.06em; font-weight: 800; font-size: clamp(80px, 16vw, 160px); letter-spacing: -0.05em; line-height: 0.85; color: var(--teal); }
+.nf-zero { display: inline-block; width: 0.72em; height: 0.72em; border-radius: 50%; background: var(--amber); animation: nf-bob 2.4s ease-in-out infinite; }
+@keyframes nf-bob { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-0.08em) rotate(8deg); } }
+@media (prefers-reduced-motion: reduce) { .nf-zero { animation: none; } }

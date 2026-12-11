@@ -32,7 +32,7 @@ export default function PayPage() {
   const items = useMemo(() => venue?.treatments.filter((t) => params.t.includes(t.id)) ?? [], [venue, params.t]);
 
   if (loading || authLoading) return <Spinner />;
-  if (!venue) return <NotFoundPage />;
+  if (!venue) return <NotFoundPage kind="venue" />;
   if (!items.length || !params.d || !params.time) return <Navigate to={bookUrl(venue.id, params)} replace />;
   if (!user)
     return (

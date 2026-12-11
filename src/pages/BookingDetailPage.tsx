@@ -28,7 +28,7 @@ export default function BookingDetailPage() {
         <LoginGate title="Your booking" text="Log in to see this booking." />
       </div>
     );
-  if (!a) return <NotFoundPage />;
+  if (!a) return <NotFoundPage kind="booking" />;
 
   const p = dayParts(a.date);
   const up = isUpcoming(a);
