@@ -768,8 +768,24 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 }
 /* ---------- /SUPPLY ---------- */
 
-/* ---------- 404 ---------- */
-.nf-code { display: inline-flex; align-items: center; gap: 0.06em; font-weight: 800; font-size: clamp(80px, 16vw, 160px); letter-spacing: -0.05em; line-height: 0.85; color: var(--teal); }
-.nf-zero { display: inline-block; width: 0.72em; height: 0.72em; border-radius: 50%; background: var(--amber); animation: nf-bob 2.4s ease-in-out infinite; }
-@keyframes nf-bob { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-0.08em) rotate(8deg); } }
-@media (prefers-reduced-motion: reduce) { .nf-zero { animation: none; } }
+/* ---------- Not found illustration ---------- */
+.nf-art { display: block; width: min(260px, 72vw); height: auto; margin: 0 auto; overflow: visible; }
+.nf-teal { fill: var(--teal); }
+.nf-amber { fill: var(--amber); }
+.nf-ink { fill: var(--ink); }
+.nf-string { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+.nf-ring { fill: none; stroke: var(--ink); stroke-width: 3.5; }
+.nf-blade { fill: none; stroke: var(--ink); stroke-width: 4; stroke-linecap: round; }
+.nf-sign-text { font-family: var(--display); font-weight: 800; font-size: 11.5px; letter-spacing: 0.04em; fill: var(--ink); }
+.nf-sign { transform-box: view-box; transform-origin: 130px 36px; animation: nf-swing 3.2s ease-in-out infinite; }
+.nf-snip { transform-box: view-box; transform-origin: 0 8.5px; }
+.nf-snip-a { animation: nf-snip-a 1.6s ease-in-out infinite; }
+.nf-snip-b { animation: nf-snip-b 1.6s ease-in-out infinite; }
+.nf-twinkle { transform-box: fill-box; transform-origin: center; animation: nf-twinkle 2.4s ease-in-out infinite; }
+.nf-twinkle-2 { animation-delay: 0.8s; }
+.nf-twinkle-3 { animation-delay: 1.6s; }
+@keyframes nf-swing { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+@keyframes nf-snip-a { 0%, 60%, 100% { transform: rotate(0); } 75% { transform: rotate(14deg); } }
+@keyframes nf-snip-b { 0%, 60%, 100% { transform: rotate(0); } 75% { transform: rotate(-14deg); } }
+@keyframes nf-twinkle { 0%, 100% { opacity: 0.35; transform: scale(0.7); } 50% { opacity: 1; transform: scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .nf-sign, .nf-snip-a, .nf-snip-b, .nf-twinkle { animation: none; } }
