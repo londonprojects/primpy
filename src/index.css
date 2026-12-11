@@ -27,6 +27,14 @@
   --display: 'Bricolage Grotesque', sans-serif;
   --bar-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.45);
   --modal-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.4);
+  --focus-ring: 0 0 0 3px rgba(11, 123, 115, 0.35);
+  --tap: 44px; /* minimum touch target */
+  /* Total height of the fixed mobile tab bar, safe-area inset included. 0 on desktop (no tab bar).
+     Fixed bottom UI (floating bars) should sit at bottom: var(--tabbar-h). */
+  --tabbar-h: 0px;
+}
+@media (max-width: 759.98px) {
+  :root { --tabbar-h: calc(64px + env(safe-area-inset-bottom, 0px)); }
 }
 
 * { box-sizing: border-box; }
@@ -44,8 +52,16 @@ button:disabled { cursor: default; }
 input, textarea { font-family: inherit; }
 img { display: block; }
 
+/* Visible keyboard focus everywhere (teal ring); mouse clicks don't show it. */
+:where(a, button, [role='button'], [role='menuitem'], [tabindex], summary, .chip):focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+:where(a, button, [role='button'], [role='menuitem'], [tabindex], .chip):focus:not(:focus-visible) { outline: none; }
+
 .app { min-height: 100vh; display: flex; flex-direction: column; }
-.main { flex: 1; }
+/* Clears the fixed tab bar on mobile so the last content is never hidden behind it. */
+.main { flex: 1; padding-bottom: var(--tabbar-h); }
 .display { font-family: var(--display); }
 .muted { color: var(--muted); }
 

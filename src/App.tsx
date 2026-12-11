@@ -70,7 +70,7 @@ export default function App() {
     <div className="app">
       <ScrollToTop />
       <Header />
-      <main className="main" style={{ paddingBottom: narrow ? 72 : 0 }}>
+      <main className="main">
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/c/:category" element={<CategoryPage />} />
