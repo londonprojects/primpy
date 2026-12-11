@@ -22,6 +22,8 @@ export interface TreatmentDraft {
   description: string;
   /** Spot Slots Experience ID (null until synced). */
   spotExperienceId?: string | null;
+  /** Whether Spot Slots has booking switched on for it (set by the sync). */
+  spotBookingEnabled?: boolean;
 }
 
 function str(v: unknown): string {
@@ -51,6 +53,7 @@ export async function fetchVenueProfile(
       category: str(o.category),
       description: str(o.description),
       spotExperienceId: str(o.spotExperienceId) || null,
+      ...(typeof o.spotBookingEnabled === 'boolean' ? { spotBookingEnabled: o.spotBookingEnabled } : {}),
     };
   });
   return {
@@ -128,6 +131,7 @@ export async function saveTreatments(uid: string, treatments: TreatmentDraft[]):
       category: t.category || '',
       description: t.description.trim(),
       ...(t.spotExperienceId ? { spotExperienceId: t.spotExperienceId } : {}),
+      ...(t.spotExperienceId && typeof t.spotBookingEnabled === 'boolean' ? { spotBookingEnabled: t.spotBookingEnabled } : {}),
     }));
   await setDoc(doc(db, 'users', uid), { barberServices }, { merge: true });
   try {

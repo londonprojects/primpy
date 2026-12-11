@@ -29,6 +29,9 @@ function SpotStatus({ row, result }: { row: TreatmentDraft; result?: SpotSyncRes
       <div className="spot-status on">On Spot Slots</div>
     );
   }
+  if (row.spotExperienceId && row.spotBookingEnabled === false) {
+    return <div className="spot-status draft">On Spot Slots as a draft, not bookable yet. Save to try again.</div>;
+  }
   return row.spotExperienceId ? (
     <div className="spot-status on">On Spot Slots</div>
   ) : (

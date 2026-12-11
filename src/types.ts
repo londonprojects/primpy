@@ -30,6 +30,12 @@ export interface Treatment {
   group: string;
   /** Spot Slots Experience ID synced from Primpy backend (Model A). Null until synced. */
   spotExperienceId?: string | null;
+  /**
+   * Whether Spot Slots has booking switched on for it (set by the sync).
+   * False = on Spot Slots as a draft (e.g. payouts not set up), so no card checkout.
+   * Missing on older or hand-linked services, which are treated as bookable.
+   */
+  spotBookingEnabled?: boolean;
   /** Legacy alias for spotExperienceId. */
   spotSlotsTourId?: string;
 }

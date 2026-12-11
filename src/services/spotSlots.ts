@@ -59,31 +59,55 @@ export function loadSpotSlots(companyId = PRIMPY_COMPANY_ID): Promise<boolean> {
   return loadPromise;
 }
 
-/** Build the Spot Slots embed URL for a company (and optional experience/tour). */
-export function spotSlotsEmbedUrl(companyId: string, spotExperienceId?: string | null): string {
+/**
+ * Build the Spot Slots embed URL for a company and the experiences to book.
+ * Several ids open a window limited to those, where the customer picks a day
+ * and time for each, adds them to the cart and pays once (`?tour=a&tour=b`).
+ */
+export function spotSlotsEmbedUrl(companyId: string, spotExperienceIds?: string | null | (string | null | undefined)[]): string {
   const base = `${EMBED_ORIGIN}/embed/${encodeURIComponent(companyId.trim())}`;
-  const tour = spotExperienceId?.trim();
-  return tour ? `${base}?tour=${encodeURIComponent(tour)}` : base;
+  const ids = (Array.isArray(spotExperienceIds) ? spotExperienceIds : [spotExperienceIds])
+    .map((id) => id?.trim() ?? '')
+    .filter((id, i, all) => id && all.indexOf(id) === i);
+  return ids.length ? `${base}?${ids.map((id) => `tour=${encodeURIComponent(id)}`).join('&')}` : base;
 }
 
 /** Open the Spot Slots modal checkout; falls back to a new tab if the script cannot load. */
-export async function openSpotSlotsBooking(companyId: string, spotExperienceId?: string | null): Promise<boolean> {
+export async function openSpotSlotsBooking(
+  companyId: string,
+  spotExperienceIds?: string | null | (string | null | undefined)[],
+): Promise<boolean> {
   if (!companyId.trim()) return false;
-  const url = spotSlotsEmbedUrl(companyId, spotExperienceId);
+  const url = spotSlotsEmbedUrl(companyId, spotExperienceIds);
   const ready = await loadSpotSlots(companyId);
   if (ready && window.SpotBook?.open(url)) return true;
   window.open(url, '_blank', 'noopener,noreferrer');
   return true;
 }
 
+/** A treatment customers can book and pay for by card on Spot Slots right now. */
+export function isSpotBookable(t: { spotExperienceId?: string | null; spotBookingEnabled?: boolean }): boolean {
+  return Boolean(t.spotExperienceId?.trim()) && t.spotBookingEnabled !== false;
+}
+
 /**
- * Open the Spot Slots popup targeted to ONE specific synced service (`?tour=<spotExperienceId>`).
- * Returns false if `spotExperienceId` or `PRIMPY_COMPANY_ID` is missing.
+ * The Spot Slots ids to check out the chosen treatments together, or null when
+ * any of them can't be booked there (then the customer books and pays at the venue).
+ */
+export function spotCheckoutIds(items: { spotExperienceId?: string | null; spotBookingEnabled?: boolean }[]): string[] | null {
+  if (!items.length || !items.every(isSpotBookable)) return null;
+  return items.map((t) => t.spotExperienceId!.trim());
+}
+
+/**
+ * Open the Spot Slots popup on the chosen synced treatments (`?tour=<id>` for
+ * each). Returns false if there are no ids or `PRIMPY_COMPANY_ID` is missing.
  */
 export async function openSpotSlotsService(
-  spotExperienceId: string | null | undefined,
+  spotExperienceIds: string | null | undefined | string[],
   companyId = PRIMPY_COMPANY_ID,
 ): Promise<boolean> {
-  if (!spotExperienceId?.trim() || !companyId.trim()) return false;
-  return openSpotSlotsBooking(companyId, spotExperienceId);
+  const ids = (Array.isArray(spotExperienceIds) ? spotExperienceIds : [spotExperienceIds]).filter((id): id is string => Boolean(id?.trim()));
+  if (!ids.length || !companyId.trim()) return false;
+  return openSpotSlotsBooking(companyId, ids);
 }
