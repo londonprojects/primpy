@@ -30,6 +30,7 @@ import BusinessSignupPage from './pages/business/BusinessSignupPage';
 import BusinessBookingsPage from './pages/business/BusinessBookingsPage';
 import BusinessTreatmentsPage from './pages/business/BusinessTreatmentsPage';
 import BusinessProfilePage from './pages/business/BusinessProfilePage';
+import BusinessPayoutsPage from './pages/business/BusinessPayoutsPage';
 import { bookUrl } from './utils/booking';
 import { loadSpotSlots, PRIMPY_COMPANY_ID } from './services/spotSlots';
 
@@ -101,6 +102,7 @@ export default function App() {
           <Route path="/business/bookings" element={<BusinessRoute><BusinessBookingsPage /></BusinessRoute>} />
           <Route path="/business/treatments" element={<BusinessRoute><BusinessTreatmentsPage /></BusinessRoute>} />
           <Route path="/business/profile" element={<BusinessRoute><BusinessProfilePage /></BusinessRoute>} />
+          <Route path="/business/payouts" element={<BusinessRoute><BusinessPayoutsPage /></BusinessRoute>} />
 
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

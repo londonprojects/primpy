@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 const tabs = [
   { to: '/business/bookings', label: 'Bookings' },
   { to: '/business/treatments', label: 'Treatments' },
+  { to: '/business/payouts', label: 'Payouts' },
   { to: '/business/profile', label: 'Venue profile' },
 ];
 

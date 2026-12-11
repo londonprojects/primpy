@@ -100,7 +100,44 @@ export function resolveBookingTargetFromPayload(booking) {
 }
 
 /**
+ * Pure: the venue's share of a booking as Spot Slots reports it in
+ * `data.booking.payee` (the venue is a Spot Slots payee; Spot Slots pays it).
+ * Null when the booking has no payee block (older bookings, or not linked).
+ *
+ * `owedCents` is what the venue gets: once paid, what was paid less any
+ * reversal; before that, its share of what was kept (a partial refund lowers
+ * it in proportion); nothing for a cancelled booking that wasn't paid out, or
+ * when Spot Slots says there's nothing to pay (`none`).
+ */
+export function venueShareFromBooking(b, { paidCents, netPaidCents, isCancelled }) {
+  const p = b && typeof b.payee === 'object' && b.payee ? b.payee : null
+  if (!p) return null
+  const share = Math.max(0, Math.round(num(p.shareCents)))
+  const status = str(p.payoutStatus) || 'pending'
+  const paid = Math.max(0, Math.round(num(p.paidCents)))
+  const reversed = Math.max(0, Math.round(num(p.reversedCents)))
+  let owedCents = 0
+  if (status === 'paid') owedCents = Math.max(0, paid - reversed)
+  else if (status !== 'none' && !isCancelled && paidCents > 0) owedCents = Math.min(share, Math.round((share * netPaidCents) / paidCents))
+  return {
+    venuePayeeRef: str(p.ref) || null,
+    venueSharePercent: num(p.sharePercent),
+    venueShareCents: share,
+    venuePayoutStatus: status,
+    venuePaidCents: paid,
+    venuePaidAt: str(p.paidAt) || null,
+    venueReversedCents: reversed,
+    owedCents,
+  }
+}
+
+/**
  * Compute the authoritative `spotBookings` payout ledger entry for a webhook event.
+ *
+ * When Spot Slots pays the venue (the booking carries a `payee` block),
+ * `businessOwedCents` is the venue's share from Spot Slots and
+ * `platformFeeCents` is everything else (Spot's fee and Primpy's share);
+ * `venuePayoutStatus` says whether Spot Slots has paid it yet. Otherwise:
  *
  * - `booking.created`: status `confirmed`, credits `businessOwedCents = paidCents - platformFeeCents`.
  * - `booking.updated`: status `updated` (or `cancelled`), recalculates net paid & owed.
@@ -151,6 +188,12 @@ export function computeSpotBookingLedger(
     businessOwedCents = Math.max(0, netPaidCents - platformFeeCents)
   }
 
+  const venue = venueShareFromBooking(b, { paidCents, netPaidCents, isCancelled })
+  if (venue) {
+    businessOwedCents = venue.owedCents
+    platformFeeCents = Math.max(0, netPaidCents - venue.owedCents)
+  }
+
   const status = isCancelled ? 'cancelled' : event.type === 'booking.updated' ? 'updated' : 'confirmed'
 
   return {
@@ -165,6 +208,18 @@ export function computeSpotBookingLedger(
     refundedCents,
     platformFeeCents,
     businessOwedCents,
+    ...(venue
+      ? {
+          paidBy: 'spotslots',
+          venuePayeeRef: venue.venuePayeeRef,
+          venueSharePercent: venue.venueSharePercent,
+          venueShareCents: venue.venueShareCents,
+          venuePayoutStatus: venue.venuePayoutStatus,
+          venuePaidCents: venue.venuePaidCents,
+          venuePaidAt: venue.venuePaidAt,
+          venueReversedCents: venue.venueReversedCents,
+        }
+      : {}),
     voucherSwapped,
     voucher,
     customerEmail: str(cust.email).toLowerCase() || prev.customerEmail || null,

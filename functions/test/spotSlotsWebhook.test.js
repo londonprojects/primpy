@@ -8,6 +8,7 @@ import {
   parseWebhookEvent,
   resolveBookingTargetFromPayload,
   spotSlotsAppointmentId,
+  venueShareFromBooking,
   verifySpotSignature,
 } from '../spotSlotsWebhook.js'
 
@@ -226,3 +227,70 @@ test('resolveBookingTargetFromPayload reads the current primpy-<businessId>-<ser
     serviceId: 'svc-1793058131822',
   })
 })
+
+test('a booking Spot Slots pays the venue for: the ledger owes the venue its Spot Slots share', () => {
+  const evt = (type, over = {}, payee = {}) =>
+    parseWebhookEvent({
+      id: `evt_${type}_${JSON.stringify(over).length}_${JSON.stringify(payee).length}`,
+      type,
+      data: {
+        booking: {
+          id: 'bk_300',
+          status: type === 'booking.cancelled' ? 'cancelled' : 'confirmed',
+          experience: { id: 'exp_9', externalRef: 'primpy-salon1-svc-cut1' },
+          currency: 'gbp',
+          totalCents: 10000,
+          paidCents: 10000,
+          refundedCents: 0,
+          payee: { ref: 'primpy-salon1', sharePercent: 85, shareCents: 7225, payoutStatus: 'pending', paidCents: 0, paidAt: null, reversedCents: 0, ...payee },
+          ...over,
+        },
+      },
+    }).event
+
+  const created = computeSpotBookingLedger(evt('booking.created'), null, { platformFeeRate: 0.15 })
+  assert.equal(created.businessOwedCents, 7225)
+  assert.equal(created.platformFeeCents, 2775)
+  assert.equal(created.paidBy, 'spotslots')
+  assert.equal(created.venuePayoutStatus, 'pending')
+  assert.equal(created.venueShareCents, 7225)
+  assert.equal(created.venuePayeeRef, 'primpy-salon1')
+
+  // A partial refund lowers the share in proportion.
+  const refunded = computeSpotBookingLedger(evt('booking.updated', { refundedCents: 2500 }), created)
+  assert.equal(refunded.businessOwedCents, 5419)
+
+  // Paid out by Spot Slots: what was actually paid, less any reversal.
+  const paid = computeSpotBookingLedger(
+    evt('booking.updated', {}, { payoutStatus: 'paid', paidCents: 7225, paidAt: '2026-12-11T09:00:00.000Z' }),
+    created,
+  )
+  assert.equal(paid.businessOwedCents, 7225)
+  assert.equal(paid.venuePaidCents, 7225)
+  assert.equal(paid.venuePaidAt, '2026-12-11T09:00:00.000Z')
+  const reversed = computeSpotBookingLedger(
+    evt('booking.updated', { refundedCents: 5000 }, { payoutStatus: 'paid', paidCents: 7225, reversedCents: 3613 }),
+    paid,
+  )
+  assert.equal(reversed.businessOwedCents, 3612)
+
+  // Cancelled before it was paid out: nothing to the venue. Nothing to pay: nothing either.
+  assert.equal(computeSpotBookingLedger(evt('booking.cancelled'), created).businessOwedCents, 0)
+  assert.equal(computeSpotBookingLedger(evt('booking.updated', {}, { payoutStatus: 'none' }), created).businessOwedCents, 0)
+})
+
+test('venueShareFromBooking is null without a payee block, so older bookings keep the old math', () => {
+  assert.equal(venueShareFromBooking({}, { paidCents: 100, netPaidCents: 100, isCancelled: false }), null)
+  const legacy = computeSpotBookingLedger(
+    parseWebhookEvent({
+      id: 'evt_legacy',
+      type: 'booking.created',
+      data: { booking: { id: 'bk_1', currency: 'gbp', totalCents: 6000, paidCents: 6000, refundedCents: 0 } },
+    }).event,
+    null,
+    { platformFeeRate: 0.15 },
+  )
+  assert.equal(legacy.businessOwedCents, 5100)
+  assert.equal(legacy.paidBy, undefined)
+})
+

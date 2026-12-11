@@ -147,3 +147,74 @@ export async function saveTreatments(uid: string, treatments: TreatmentDraft[]):
 export function emptyTreatment(): TreatmentDraft {
   return { id: `svc-${Date.now()}`, name: '', duration: 30, price: 0, category: '', description: '', spotExperienceId: null };
 }
+
+/* ---------- Payouts: Spot Slots pays the venue its share of card bookings ---------- */
+
+/** The venue's payouts as Spot Slots reports them (see functions/spotSlotsSync.js venuePayoutView). */
+export interface VenuePayout {
+  testMode: boolean;
+  /** Has a Stripe account (setup started). */
+  connected: boolean;
+  /** Stripe can receive payouts now. */
+  ready: boolean;
+  detailsSubmitted: boolean;
+  requirementsDue: number;
+  /** The venue's % of each booking after fees. */
+  sharePercent: number;
+  currency: string;
+  /** Appointments that have taken place, waiting for the next payout. */
+  readyCents: number;
+  readyCount: number;
+  /** Appointments still to happen. */
+  upcomingCents: number;
+  upcomingCount: number;
+  waitingCents: number;
+  paidCents: number;
+  lastPaidAt: string | null;
+}
+
+const venuePayoutsFn = httpsCallable<
+  { action: 'status' | 'setup' | 'dashboard'; businessId?: string },
+  { payout?: VenuePayout | null; url?: string | null; testMode?: boolean }
+>(functions, 'primpy_venuePayouts');
+
+/** The venue's payout status, or null if it hasn't been set up on Spot Slots yet. */
+export async function fetchVenuePayout(): Promise<VenuePayout | null> {
+  await authReady();
+  const { data } = await venuePayoutsFn({ action: 'status' });
+  return data.payout ?? null;
+}
+
+/** A link to Stripe's payout setup (or back to the Payouts page at once in test mode). */
+export async function startVenuePayoutSetup(): Promise<{ url: string; testMode: boolean }> {
+  await authReady();
+  const { data } = await venuePayoutsFn({ action: 'setup' });
+  if (!data.url) throw new Error('Could not open Stripe payout setup.');
+  return { url: data.url, testMode: data.testMode === true };
+}
+
+/** A one-time link to the venue's Stripe dashboard (null in test mode). */
+export async function openVenuePayoutDashboard(): Promise<string | null> {
+  await authReady();
+  const { data } = await venuePayoutsFn({ action: 'dashboard' });
+  return data.url ?? null;
+}
+
+/** Pure: "£72.25". */
+export function formatMoney(cents: number, currency = 'gbp'): string {
+  return new Intl.NumberFormat('en-GB', {
+    style: 'currency',
+    currency: currency.toUpperCase(),
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+  }).format(cents / 100);
+}
+
+/** Pure: where the venue's payout setup stands, in words. */
+export function payoutSetupState(p: VenuePayout | null): { tone: 'on' | 'draft' | 'none'; text: string; action: string | null } {
+  if (p?.ready) return { tone: 'on', text: 'Ready to receive payouts', action: null };
+  if (p?.connected) {
+    const due = p.requirementsDue > 0 ? ` Stripe needs ${p.requirementsDue} more detail${p.requirementsDue === 1 ? '' : 's'}.` : '';
+    return { tone: 'draft', text: `Stripe setup isn’t finished.${due}`, action: 'Finish Stripe setup' };
+  }
+  return { tone: 'none', text: 'Not set up yet. Customers can still pay by card; your share waits for you until you set up payouts.', action: 'Set up Stripe payouts' };
+}
