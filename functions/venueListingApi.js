@@ -188,13 +188,13 @@ export function validateListingInput(raw) {
   const errors = {}
   const out = {}
 
-  // status: "listed" (default) | "unlisted"
+  // status: "listed" (default) | "unlisted" | "preview"
   if (raw.status === undefined || raw.status === null || raw.status === '') {
     out.status = 'listed'
-  } else if (raw.status === 'listed' || raw.status === 'unlisted') {
+  } else if (raw.status === 'listed' || raw.status === 'unlisted' || raw.status === 'preview') {
     out.status = raw.status
   } else {
-    errors.status = 'Status must be "listed" or "unlisted".'
+    errors.status = 'Status must be "listed", "unlisted", or "preview".'
   }
   const unlisting = out.status === 'unlisted'
 
@@ -476,9 +476,11 @@ export function buildListingPatch(input, existing = null, nowIso = new Date().to
     return { patch, changedFields, action: 'unlisted' }
   }
 
+  const isPreview = input.status === 'preview'
   const candidate = {}
-  if (prev.role !== 'admin') candidate.role = 'barber'
-  candidate.listingStatus = 'listed'
+  if (prev.role !== 'admin') candidate.role = isPreview ? 'barber_preview' : 'barber'
+  candidate.listingStatus = isPreview ? 'preview' : 'listed'
+  if (isPreview) candidate.claimed = false
 
   const setIfNonEmpty = (key, val) => {
     if (val !== undefined && val !== null && val !== '') candidate[key] = val

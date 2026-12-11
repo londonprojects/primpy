@@ -1,6 +1,8 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { authReady, db, functions } from '../firebase';
+import { invalidateVenuesCache, mapVenue } from './venues';
+import type { Venue } from '../types';
 
 export interface VenueProfileForm {
   shopName: string;
@@ -82,6 +84,7 @@ export async function saveVenueProfile(uid: string, form: VenueProfileForm): Pro
     },
     { merge: true },
   );
+  invalidateVenuesCache();
 }
 
 /** Outcome of syncing one treatment to Spot Slots. */
@@ -134,6 +137,7 @@ export async function saveTreatments(uid: string, treatments: TreatmentDraft[]):
       ...(t.spotExperienceId && typeof t.spotBookingEnabled === 'boolean' ? { spotBookingEnabled: t.spotBookingEnabled } : {}),
     }));
   await setDoc(doc(db, 'users', uid), { barberServices }, { merge: true });
+  invalidateVenuesCache();
   try {
     const { results } = await syncServicesToSpotSlots(uid);
     for (const r of results) if (!r.ok) console.warn(`Spot Slots sync failed for ${r.serviceId}: ${r.code} ${r.error}`);
@@ -217,4 +221,37 @@ export function payoutSetupState(p: VenuePayout | null): { tone: 'on' | 'draft' 
     return { tone: 'draft', text: `Stripe setup isn’t finished.${due}`, action: 'Finish Stripe setup' };
   }
   return { tone: 'none', text: 'Not set up yet. Customers can still pay by card; your share waits for you until you set up payouts.', action: 'Set up Stripe payouts' };
+}
+
+/* ---------- Private Preview & One-Click Claim ---------- */
+
+export type VenuePreviewResult =
+  | { ok: true; venue: Venue; expiresAt: number | null }
+  | { ok: false; reason: 'not-found' | 'invalid-token' | 'expired' | 'already-claimed'; message: string; claimedVenueId?: string | null };
+
+const getVenuePreviewFn = httpsCallable<
+  { venueId: string; token: string },
+  | { ok: true; venueId: string; venue: Record<string, unknown>; expiresAt: number | null }
+  | { ok: false; reason: 'not-found' | 'invalid-token' | 'expired' | 'already-claimed'; message: string; claimedVenueId?: string | null }
+>(functions, 'primpy_getVenuePreview');
+
+const claimVenuePreviewFn = httpsCallable<
+  { venueId: string; token: string },
+  { venueId: string; shopName: string; already: boolean }
+>(functions, 'primpy_claimVenuePreview');
+
+/** Load a private venue preview by id + signed token (no login required). */
+export async function fetchVenuePreview(venueId: string, token: string): Promise<VenuePreviewResult> {
+  await authReady();
+  const { data } = await getVenuePreviewFn({ venueId, token });
+  if (!data.ok) return data;
+  return { ok: true, venue: mapVenue(data.venueId, data.venue), expiresAt: data.expiresAt };
+}
+
+/** Claim a private venue preview for the currently signed-in account. */
+export async function claimVenuePreview(venueId: string, token: string) {
+  await authReady();
+  const { data } = await claimVenuePreviewFn({ venueId, token });
+  invalidateVenuesCache();
+  return data;
 }

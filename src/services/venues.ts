@@ -106,7 +106,7 @@ function depositFraction(d: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-function mapVenue(id: string, d: Record<string, unknown>): Venue {
+export function mapVenue(id: string, d: Record<string, unknown>): Venue {
   const name = str(d.shopName) || str(d.displayName) || 'Beauty venue';
   const treatments = mapTreatments(d);
   const { address, city, area } = formatAddress(d);
@@ -159,6 +159,14 @@ function exampleVenues(): Venue[] {
 
 let venuesCache: Promise<Venue[]> | null = null;
 
+/** Clear the session venues cache after saving profile/treatments or claiming a preview. */
+export function invalidateVenuesCache(): void {
+  venuesCache = null;
+}
+
+const isHiddenListing = (d: Record<string, unknown>) =>
+  d.listingStatus === 'preview' || d.listingStatus === 'claimed' || d.listingStatus === 'unlisted';
+
 /** Firestore retries quietly while offline, so a stalled request would leave skeletons up forever. */
 const VENUES_TIMEOUT_MS = 8000;
 
@@ -180,6 +188,7 @@ export function fetchVenues(force = false): Promise<Venue[]> {
       .then(() => withTimeout(getDocs(q), VENUES_TIMEOUT_MS))
       .then((snap) =>
         snap.docs
+          .filter((docSnap) => !isHiddenListing(docSnap.data() as Record<string, unknown>))
           .map((docSnap) => mapVenue(docSnap.id, docSnap.data() as Record<string, unknown>))
           .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name)),
       )
@@ -203,5 +212,6 @@ export async function fetchVenue(id: string): Promise<Venue | null> {
   if (!snap.exists()) return null;
   const data = snap.data() as Record<string, unknown>;
   if (data.role !== 'barber' && data.role !== 'admin') return null;
+  if (isHiddenListing(data)) return null;
   return mapVenue(snap.id, data);
 }

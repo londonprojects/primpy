@@ -44,6 +44,14 @@ import {
   spotSlotsAppointmentId,
   verifySpotSignature,
 } from './spotSlotsWebhook.js'
+import {
+  PREVIEW_TTL_MS,
+  buildClaimedProfilePatch,
+  generatePreviewToken,
+  hashPreviewToken,
+  previewClaimState,
+  sanitizePreviewVenue,
+} from './previewClaim.js'
 
 initializeApp()
 const db = getFirestore()
@@ -313,6 +321,15 @@ export const primpy_upsertVenueListing = onRequest(
     }
 
     const { patch, changedFields, action } = buildListingPatch(input, match ? match.data : null)
+    let previewToken = null
+    let claimExpiresAt = null
+    if (input.status === 'preview') {
+      previewToken = generatePreviewToken()
+      claimExpiresAt = new Date(Date.now() + PREVIEW_TTL_MS).toISOString()
+      patch.claimTokenHash = hashPreviewToken(previewToken)
+      patch.claimExpiresAt = claimExpiresAt
+    }
+
     let venueId
     let created = false
     if (match) {
@@ -340,10 +357,129 @@ export const primpy_upsertVenueListing = onRequest(
       id: venueId,
       created,
       matchedBy,
+      status: input.status,
       url: `${baseUrl}/venue/${venueId}`,
+      ...(previewToken
+        ? {
+            previewUrl: `${baseUrl}/preview/${venueId}?token=${encodeURIComponent(previewToken)}`,
+            claimExpiresAt,
+          }
+        : {}),
     })
   },
 )
+
+/* ---------- Private Preview & One-Click Claim ---------- */
+
+/**
+ * Load an unclaimed preview venue by id + signed token (no sign-in required).
+ * Tracks first view and view count so ops knows when a prospect opened it.
+ */
+export const primpy_getVenuePreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const d = req.data ?? {}
+  const venueId = typeof d.venueId === 'string' && d.venueId && !d.venueId.includes('/') ? d.venueId.trim() : ''
+  const token = typeof d.token === 'string' ? d.token.trim() : ''
+  if (!venueId || !token) {
+    throw new HttpsError('invalid-argument', 'Preview link is missing its venue id or token.')
+  }
+  const ref = db.doc(`users/${venueId}`)
+  const snap = await ref.get()
+  const data = snap.exists ? snap.data() : null
+  const state = previewClaimState(data, token, Date.now())
+  if (!state.ok) {
+    if (state.reason === 'already-claimed') {
+      return { ok: false, reason: state.reason, message: state.message, claimedVenueId: state.claimedBy }
+    }
+    return { ok: false, reason: state.reason, message: state.message }
+  }
+  // Best-effort open tracking (never blocks viewing).
+  const nowIso = new Date().toISOString()
+  await ref.set(
+    {
+      previewViews: FieldValue.increment(1),
+      previewLastOpenedAt: nowIso,
+      ...(data.previewOpenedAt ? {} : { previewOpenedAt: nowIso }),
+    },
+    { merge: true },
+  ).catch(() => {})
+
+  return {
+    ok: true,
+    venueId,
+    venue: sanitizePreviewVenue(data),
+    expiresAt: state.expiresAt || null,
+  }
+})
+
+/**
+ * One-click claim: transfers an unclaimed preview venue onto the signed-in
+ * user's `users/{uid}` profile (`role: 'barber'`, `listingStatus: 'listed'`),
+ * archives the preview doc so the link cannot be reused, and returns the live
+ * venue id (`uid`).
+ */
+export const primpy_claimVenuePreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  const d = req.data ?? {}
+  const venueId = typeof d.venueId === 'string' && d.venueId && !d.venueId.includes('/') ? d.venueId.trim() : ''
+  const token = typeof d.token === 'string' ? d.token.trim() : ''
+  if (!venueId || !token) {
+    throw new HttpsError('invalid-argument', 'Preview link is missing its venue id or token.')
+  }
+
+  const previewRef = db.doc(`users/${venueId}`)
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+
+  const claimed = await db.runTransaction(async (tx) => {
+    const [previewSnap, userSnap] = await Promise.all([tx.get(previewRef), tx.get(userRef)])
+    const previewData = previewSnap.exists ? previewSnap.data() : null
+    const state = previewClaimState(previewData, token, Date.now())
+    if (!state.ok) {
+      if (state.reason === 'already-claimed' && state.claimedBy === uid) {
+        return { venueId: uid, shopName: String(previewData?.shopName || 'Your venue'), already: true }
+      }
+      const code = state.reason === 'not-found' ? 'not-found' : 'failed-precondition'
+      throw new HttpsError(code, state.message)
+    }
+
+    const userData = userSnap.exists ? userSnap.data() : {}
+    if (
+      userData?.role === 'barber' &&
+      userData?.listingStatus === 'listed' &&
+      userData?.claimedFromPreviewId !== venueId &&
+      Array.isArray(userData?.barberServices) &&
+      userData.barberServices.length > 0
+    ) {
+      throw new HttpsError(
+        'failed-precondition',
+        `This account already manages "${userData.shopName || 'another venue'}". Sign in with a new account to claim "${previewData.shopName || 'this venue'}".`,
+      )
+    }
+
+    const patch = buildClaimedProfilePatch(previewData, venueId, userData, nowIso)
+    tx.set(userRef, patch, { merge: true })
+
+    if (venueId !== uid) {
+      tx.set(
+        previewRef,
+        {
+          role: 'barber_preview_claimed',
+          listingStatus: 'claimed',
+          claimed: true,
+          claimedBy: uid,
+          claimedAt: nowIso,
+          claimTokenHash: FieldValue.delete(),
+          updatedAt: nowIso,
+        },
+        { merge: true },
+      )
+    }
+
+    return { venueId: uid, shopName: String(patch.shopName || 'Your venue'), already: false }
+  })
+
+  return claimed
+})
 
 /* ---------- Spot Slots Model A: Service Sync + Signed Webhook & Payout Ledger ---------- */
 

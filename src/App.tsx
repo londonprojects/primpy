@@ -8,6 +8,7 @@ import HomePage from './pages/HomePage';
 import CategoryPage from './pages/CategoryPage';
 import SearchPage from './pages/SearchPage';
 import VenuePage from './pages/VenuePage';
+import PreviewVenuePage from './pages/PreviewVenuePage';
 import BookingPage from './pages/BookingPage';
 import PayPage from './pages/PayPage';
 import ConfirmationPage from './pages/ConfirmationPage';
@@ -76,6 +77,7 @@ export default function App() {
           <Route path="/c/:category" element={<CategoryPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/venue/:id" element={<VenuePage />} />
+          <Route path="/preview/:id" element={<PreviewVenuePage />} />
           <Route path="/venue/:id/book" element={<BookingPage />} />
           <Route path="/venue/:id/book/:treatmentId" element={<LegacyBookRedirect />} />
           <Route path="/venue/:id/pay" element={<PayPage />} />
