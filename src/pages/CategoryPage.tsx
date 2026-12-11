@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { categoryById } from '../config/categories';
 import { useVenues } from '../hooks/useVenues';
 import { SlotCard } from '../components/VenueCards';
-import { CardSkeleton, Empty, ErrorCard } from '../components/ui';
+import { CardSkeleton, Empty, ErrorCard, ExamplesNote } from '../components/ui';
 import { money } from '../utils/format';
 import NotFoundPage from './NotFoundPage';
 
@@ -81,11 +81,14 @@ export default function CategoryPage() {
         ) : catVenues.length === 0 ? (
           <Empty title={`No ${cat.name.toLowerCase()} venues yet`} text="Try another category or search everything." cta="Explore venues" onCta={() => navigate('/search')} />
         ) : (
-          <div className="grid-cards">
-            {catVenues.map((v) => (
-              <SlotCard key={v.id} venue={v} />
-            ))}
-          </div>
+          <>
+            {catVenues.some((v) => v.example) && <ExamplesNote />}
+            <div className="grid-cards eq-cards">
+              {catVenues.map((v) => (
+                <SlotCard key={v.id} venue={v} />
+              ))}
+            </div>
+          </>
         )}
       </div>
     </>

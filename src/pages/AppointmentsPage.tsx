@@ -27,7 +27,11 @@ export default function AppointmentsPage() {
   if (!user)
     return (
       <div className="wrap w880 page">
-        <LoginGate title="Your bookings live here" text="Log in to see what's coming up." />
+        <LoginGate
+          title="Your bookings live here"
+          text="Log in to see what's coming up and what you've had done."
+          perks={['See upcoming and past bookings', 'Reschedule or cancel in a couple of taps', 'Rebook a favourite in one tap']}
+        />
       </div>
     );
 

@@ -21,7 +21,11 @@ export default function WalletPage() {
   if (!user)
     return (
       <div className="wrap w780 page">
-        <LoginGate title="Payment & receipts" text="Log in to manage cards and receipts." />
+        <LoginGate
+          title="Payment & receipts"
+          text="Log in to manage how you pay."
+          perks={['Save a card for faster checkout', 'Find receipts for every booking', 'Redeem and track gift cards']}
+        />
       </div>
     );
 

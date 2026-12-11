@@ -12,7 +12,11 @@ export default function InboxPage() {
   if (!user)
     return (
       <div className="wrap w780 page">
-        <LoginGate title="Inbox" text="Log in to see reminders and updates about your bookings." />
+        <LoginGate
+          title="Inbox"
+          text="Log in to see reminders and updates about your bookings."
+          perks={['Reminders before every appointment', 'Updates if a venue changes your booking', 'Receipts and review requests in one place']}
+        />
       </div>
     );
 

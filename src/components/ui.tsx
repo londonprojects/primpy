@@ -78,16 +78,46 @@ export function ErrorCard({ title, text, onRetry }: { title: string; text: strin
   );
 }
 
-/** "Log in to …" card shown on signed-in-only pages. */
-export function LoginGate({ title, text }: { title: string; text: string }) {
+/**
+ * "Log in to …" card shown on signed-in-only pages. Pass `perks` (2–3 short lines) to explain
+ * what the page is for. The auth modal is email-first and works out log in vs. sign up itself,
+ * so both buttons open it.
+ */
+export function LoginGate({ title, text, perks }: { title: string; text: string; perks?: string[] }) {
   const { openAuth } = useUi();
   return (
-    <div className="gate">
+    <div className={`gate${perks?.length ? ' gate-rich' : ''}`}>
       <h1 className="h-gate">{title}</h1>
       <p>{text}</p>
-      <button className="btn btn-teal h52" style={{ padding: '0 26px' }} onClick={() => openAuth()}>
-        Log in
-      </button>
+      {perks && perks.length > 0 && (
+        <ul className="gate-perks">
+          {perks.map((p) => (
+            <li key={p}>
+              <span className="gate-tick" aria-hidden="true">✓</span>
+              {p}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="gate-actions">
+        <button className="btn btn-teal h52" style={{ padding: '0 26px' }} onClick={() => openAuth()}>
+          Log in
+        </button>
+        {perks && perks.length > 0 && (
+          <button className="btn btn-outline h52" style={{ padding: '0 26px' }} onClick={() => openAuth()}>
+            Create account
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One note above venue rows when some of them are built-in examples. */
+export function ExamplesNote() {
+  return (
+    <div className="banner-amber examples-note" role="note">
+      Some venues shown are examples and can't be booked yet.
     </div>
   );
 }

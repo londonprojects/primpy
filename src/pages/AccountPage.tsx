@@ -43,7 +43,11 @@ export default function AccountPage() {
   if (!user)
     return (
       <div className="wrap w880 page">
-        <LoginGate title="Your account" text="Log in to manage your details and preferences." />
+        <LoginGate
+          title="Your account"
+          text="Log in to manage your details and how we keep in touch."
+          perks={['Update your name, email and phone', 'Manage cards, receipts and gift card balance', 'Choose reminders and privacy settings']}
+        />
       </div>
     );
 

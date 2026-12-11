@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { categories, categoryById } from '../config/categories';
 import { useVenues } from '../hooks/useVenues';
@@ -6,10 +7,26 @@ import { useNarrow } from '../hooks/useMedia';
 import { fromPrice } from '../services/venues';
 import { ResultRow } from '../components/VenueCards';
 import MapPanel from '../components/MapPanel';
-import { ErrorCard, ResultSkeleton, Segmented } from '../components/ui';
+import { ErrorCard, ExamplesNote, ResultSkeleton, Segmented } from '../components/ui';
 
 type Sort = 'rating' | 'price';
 const WHEN_LABEL: Record<string, string> = { today: 'today', tomorrow: 'tomorrow', weekend: 'this weekend' };
+/** Below this many mappable results the desktop map is mostly empty space, so results take the full width. */
+const MIN_MAP_PINS = 3;
+
+/** Keywords too generic to mean one category on their own. */
+const GENERIC = new Set(['treatment', 'body', 'cut', 'style', 'styling', 'color', 'colour', 'gel', 'glam', 'laser', 'cleanse', 'highlight']);
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
+const CATEGORY_TERMS: [string, string][] = categories.flatMap((c) =>
+  [c.id, c.name, ...c.name.split(/&|,/), ...c.keywords.filter((k) => !GENERIC.has(k))].map((t) => [norm(t), c.id] as [string, string]),
+);
+const plural = (a: string, b: string) => a === b || a === `${b}s` || a === `${b}es` || b === `${a}s` || b === `${a}es`;
+/** Category id when the whole query is just a category name, slug or synonym ("nails", "Nail", "brows", "manicure"). */
+function queryCategory(q: string): string | null {
+  const n = norm(q);
+  if (n.length < 3) return null;
+  return CATEGORY_TERMS.find(([t]) => plural(n, t))?.[1] ?? null;
+}
 
 export default function SearchPage() {
   const [params, setParams] = useSearchParams();
@@ -19,12 +36,19 @@ export default function SearchPage() {
   const category = params.get('category') ?? '';
   const sort: Sort = params.get('sort') === 'price' ? 'price' : 'rating';
   const when = params.get('when') ?? '';
-  const [q, setQ] = useState(params.get('q') ?? '');
-  const [area, setArea] = useState(params.get('area') ?? '');
+  const urlQ = params.get('q') ?? '';
+  const urlArea = params.get('area') ?? '';
+  const [q, setQ] = useState(urlQ);
+  const [area, setArea] = useState(urlArea);
   const [view, setView] = useState<'list' | 'map'>('list');
   const [mapSel, setMapSel] = useState<string | null>(null);
   const [settling, setSettling] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [barHidden, setBarHidden] = useState(false);
+  const [headerH, setHeaderH] = useState(71);
   const timer = useRef<number>(undefined);
+  /** The q value this page last wrote to the URL while typing (not converted to a category mid-typing). */
+  const typed = useRef<string | null>(null);
 
   const setParam = (patch: Record<string, string>) => {
     const next = new URLSearchParams(params);
@@ -35,14 +59,47 @@ export default function SearchPage() {
   // Typing updates the URL after a pause.
   useEffect(() => {
     const t = window.setTimeout(() => {
-      if (q !== (params.get('q') ?? '') || area !== (params.get('area') ?? '')) setParam({ q, area });
+      if (q !== urlQ || area !== urlArea) {
+        typed.current = q;
+        setParam({ q, area });
+      }
     }, 300);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, area]);
 
+  // A q that arrives from outside (initial load, header/home search) and is just a category name
+  // becomes that category, so "nails" highlights the Nails chip. Also keeps the inputs in sync.
+  useEffect(() => {
+    if (urlQ && urlQ !== typed.current) {
+      const cat = queryCategory(urlQ);
+      if (cat) {
+        setQ('');
+        typed.current = '';
+        setParam({ q: '', category: cat });
+        return;
+      }
+    }
+    if (urlQ !== typed.current && urlQ !== q) setQ(urlQ);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlQ]);
+  useEffect(() => {
+    if (urlArea !== area) setArea(urlArea);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlArea]);
+
+  const submit = (e?: FormEvent) => {
+    e?.preventDefault();
+    const cat = queryCategory(q);
+    typed.current = cat ? '' : q;
+    if (cat) setQ('');
+    setParam(cat ? { q: '', area, category: cat } : { q, area });
+    setExpanded(false);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  };
+
   // Brief skeleton whenever the filters change.
-  const filterKey = `${params.get('q')}|${params.get('area')}|${category}|${sort}`;
+  const filterKey = `${urlQ}|${urlArea}|${category}|${sort}`;
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -55,9 +112,34 @@ export default function SearchPage() {
     return () => window.clearTimeout(timer.current);
   }, [filterKey]);
 
+  // Mobile: the sticky search bar sits under the header, hides on scroll down and returns on scroll up.
+  useLayoutEffect(() => {
+    if (!narrow) return;
+    const h = document.querySelector('.header')?.getBoundingClientRect().height;
+    if (h) setHeaderH(Math.round(h));
+  }, [narrow]);
+  useEffect(() => {
+    if (!narrow) {
+      setBarHidden(false);
+      return;
+    }
+    let last = window.scrollY;
+    const on = () => {
+      const y = window.scrollY;
+      if (y < 80 || y < last - 6) setBarHidden(false);
+      else if (y > last + 6) setBarHidden(true);
+      if (Math.abs(y - last) > 6) last = y;
+    };
+    window.addEventListener('scroll', on, { passive: true });
+    return () => window.removeEventListener('scroll', on);
+  }, [narrow]);
+  useEffect(() => {
+    if (expanded) setBarHidden(false);
+  }, [expanded]);
+
   const results = useMemo(() => {
-    const ql = (params.get('q') ?? '').toLowerCase().trim();
-    const al = (params.get('area') ?? '').toLowerCase().trim();
+    const ql = urlQ.toLowerCase().trim();
+    const al = urlArea.toLowerCase().trim();
     const out = venues.filter((v) => {
       if (category && !v.categories.includes(category)) return false;
       if (al && !`${v.address} ${v.city} ${v.area}`.toLowerCase().includes(al)) return false;
@@ -73,66 +155,129 @@ export default function SearchPage() {
     return sort === 'price'
       ? out.sort((a, b) => (fromPrice(a) || Infinity) - (fromPrice(b) || Infinity))
       : out.sort((a, b) => b.rating - a.rating);
-  }, [venues, params, category, sort]);
+  }, [venues, urlQ, urlArea, category, sort]);
 
   const busy = loading || settling;
-  const urlArea = params.get('area');
+  const catName = category ? (categoryById(category)?.name ?? category) : '';
   const count =
     `${results.length} venue${results.length === 1 ? '' : 's'}` +
-    (category ? ` for ${categoryById(category)?.name ?? category}` : '') +
+    (category ? ` for ${catName}` : '') +
     (urlArea ? ` in ${urlArea}` : '') +
     (WHEN_LABEL[when] ? ` · ${WHEN_LABEL[when]}` : '');
 
+  const mappable = results.filter((v) => v.coordinate).length;
+  const hasExamples = results.some((v) => v.example);
+  useEffect(() => {
+    if (view === 'map' && mappable === 0) setView('list');
+  }, [view, mappable]);
+
   const showList = !narrow || view === 'list';
-  const showMap = !narrow || view === 'map';
-  const viewToggle = <Segmented small options={[['list', 'List'], ['map', 'Map']]} value={view} onChange={setView} />;
+  const showMap = narrow ? view === 'map' : mappable >= MIN_MAP_PINS;
+  const viewToggle = mappable > 0 && <Segmented small options={[['list', 'List'], ['map', 'Map']]} value={view} onChange={setView} />;
+  const sortLabel = sort === 'price' ? 'Cheapest' : 'Top rated';
+
+  const clearAll = () => {
+    setQ('');
+    setArea('');
+    typed.current = '';
+    setParams(new URLSearchParams(), { replace: true });
+  };
+
+  const controls = (
+    <form className="row" style={{ gap: 8 }} onSubmit={submit} role="search">
+      <input className="input h48" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" enterKeyHint="search" aria-label="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', padding: '0 16px' }} />
+      <input className="input h48" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" enterKeyHint="search" aria-label="Area" style={{ flex: '1 1 140px', width: 'auto', padding: '0 16px' }} />
+      <Segmented options={[['rating', 'Top rated'], ['price', 'Cheapest']]} value={sort} onChange={(s) => setParam({ sort: s === 'price' ? 'price' : '' })} />
+      {narrow && (
+        <button type="submit" className="btn btn-ink h48" style={{ marginLeft: 'auto' }}>
+          Done
+        </button>
+      )}
+      <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+    </form>
+  );
+
+  const chips = (
+    <div className="hscroll search-chips" role="group" aria-label="Category">
+      {[{ id: '', name: 'All' }, ...categories].map((c) => (
+        <button key={c.id} className={`chip${category === c.id ? ' on' : ''}`} aria-pressed={category === c.id} onClick={() => setParam({ category: c.id })}>
+          {c.name}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <>
-      <div className="sticky-sub">
-        <div className="wrap" style={{ paddingTop: 14, paddingBottom: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="row" style={{ gap: 8 }}>
-            <input className="input h48" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Treatment or venue" style={{ flex: '2 1 220px', width: 'auto', padding: '0 16px' }} />
-            <input className="input h48" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" style={{ flex: '1 1 140px', width: 'auto', padding: '0 16px' }} />
-            <Segmented options={[['rating', 'Top rated'], ['price', 'Cheapest']]} value={sort} onChange={(s) => setParam({ sort: s === 'price' ? 'price' : '' })} />
-          </div>
-          <div className="hscroll" style={{ gap: 8 }}>
-            {[{ id: '', name: 'All' }, ...categories].map((c) => (
-              <button key={c.id} className={`chip${category === c.id ? ' on' : ''}`} onClick={() => setParam({ category: c.id })}>
-                {c.name}
-              </button>
-            ))}
-          </div>
+      <div className={`sticky-sub search-bar${barHidden ? ' hidden' : ''}`} style={narrow ? { top: headerH } : undefined}>
+        <div className="wrap" style={{ paddingTop: narrow ? 10 : 14, paddingBottom: narrow ? 10 : 14, display: 'flex', flexDirection: 'column', gap: narrow ? 10 : 12 }}>
+          {narrow && !expanded ? (
+            <button className="search-summary" onClick={() => setExpanded(true)} aria-expanded={false} aria-label="Edit search">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true" style={{ flex: '0 0 auto', color: 'var(--muted)' }}>
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <span className="sum-text">
+                {urlQ || catName || 'Any treatment'}
+                <span> · {urlArea || 'Anywhere'} · {sortLabel}</span>
+              </span>
+              <span className="sum-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                  <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+                  <circle cx="16" cy="7" r="2" />
+                  <circle cx="10" cy="17" r="2" />
+                </svg>
+              </span>
+            </button>
+          ) : (
+            controls
+          )}
+          {chips}
         </div>
       </div>
-      <div className="wrap" style={{ paddingTop: 20, paddingBottom: 64, display: 'flex', gap: 24, alignItems: 'flex-start' }}>
+      <div className="wrap" style={{ paddingTop: narrow ? 16 : 20, paddingBottom: 64, display: 'flex', gap: 24, alignItems: 'flex-start' }}>
         {showList && (
-          <div style={{ flex: '1 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ flex: '1 1 560px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: narrow ? 10 : 14 }}>
             <div className="between">
-              <div className="display" style={{ fontWeight: 700, fontSize: 24, letterSpacing: '-.01em' }}>
+              <div className="display" style={{ fontWeight: 700, fontSize: narrow ? 20 : 24, letterSpacing: '-.01em' }}>
                 {busy ? 'Searching…' : count}
               </div>
               {narrow && viewToggle}
             </div>
+            {!busy && !error && hasExamples && <ExamplesNote />}
             {error ? (
               <ErrorCard title="We couldn't load venues" text="Check your connection and try again. Your filters are saved." onRetry={retry} />
             ) : busy ? (
               [0, 1, 2].map((i) => <ResultSkeleton key={i} />)
             ) : results.length === 0 ? (
               <div className="empty">
-                <div className="empty-title">No venues match</div>
-                <p>Try another treatment or area.</p>
-                <button
-                  className="btn btn-ink btn-sm h44"
-                  style={{ fontSize: 15 }}
-                  onClick={() => {
-                    setQ('');
-                    setArea('');
-                    setParams(new URLSearchParams(), { replace: true });
-                  }}
-                >
+                <div className="empty-title">{urlQ ? `No venues match “${urlQ}”` : 'No venues match these filters'}</div>
+                <p>
+                  {[urlQ && 'Try a different treatment', urlArea && 'widen the area', category && 'pick another category'].filter(Boolean).join(', ') ||
+                    'Try another treatment or area'}
+                  .
+                </p>
+                <button className="btn btn-ink btn-sm h44" style={{ fontSize: 15 }} onClick={clearAll}>
                   Clear filters
                 </button>
+                <div className="search-empty-cats">
+                  {categories
+                    .filter((c) => c.id !== category)
+                    .slice(0, 6)
+                    .map((c) => (
+                      <button
+                        key={c.id}
+                        className="chip"
+                        onClick={() => {
+                          setQ('');
+                          typed.current = '';
+                          setParam({ q: '', category: c.id });
+                        }}
+                      >
+                        {c.emoji} {c.name}
+                      </button>
+                    ))}
+                </div>
               </div>
             ) : (
               results.map((v) => <ResultRow key={v.id} venue={v} />)
@@ -145,7 +290,7 @@ export default function SearchPage() {
             selected={mapSel}
             onSelect={setMapSel}
             toolbar={narrow ? <Segmented small onWhite options={[['list', 'List'], ['map', 'Map']]} value={view} onChange={setView} style={{ position: 'absolute', right: 12, top: 12, zIndex: 4, boxShadow: '0 4px 12px rgba(0,0,0,.08)' }} /> : undefined}
-            style={{ flex: '1 1 380px', position: 'sticky', top: 200, height: narrow ? '60vh' : 'calc(100vh - 230px)', minHeight: 360 }}
+            style={{ flex: '1 1 380px', position: 'sticky', top: narrow ? headerH + 120 : 200, height: narrow ? '60vh' : 'calc(100vh - 230px)', minHeight: 360 }}
           />
         )}
       </div>
