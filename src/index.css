@@ -370,17 +370,17 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 
 /* ---------- VENUE: venue page, booking sidebar, floating bar ---------- */
 /* Floating bar: clears the safe area; on narrow screens sits on top of the 69px tab bar. */
-.fbar { bottom: env(safe-area-inset-bottom, 0px); }
+.fbar { bottom: max(var(--tabbar-h, 0px), env(safe-area-inset-bottom, 0px)); } /* --tabbar-h already includes the safe area below 760px */
 .fbar-text { flex: 1; min-width: 0; }
 .fbar-title, .fbar-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fbar-cta:disabled { color: #d3dbd9; }
 .bar-spacer { height: 96px; }
 @media (max-width: 759.98px) {
-  .fbar { bottom: calc(69px + env(safe-area-inset-bottom, 0px)); padding: 8px 10px; }
+  .fbar { padding: 8px 10px; }
   .fbar-inner { border-radius: 18px; padding: 8px 8px 8px 16px; gap: 12px; }
   .fbar-title { font-size: 15px; }
   .fbar-cta { height: 46px; padding: 0 18px; font-size: 15px; }
-  .bar-spacer { height: calc(90px + 69px + env(safe-area-inset-bottom, 0px)); }
+  .bar-spacer { height: 90px; } /* .main already pads by --tabbar-h */
 }
 @media (min-width: 1000px) {
   .fbar-narrow-only { display: none; }

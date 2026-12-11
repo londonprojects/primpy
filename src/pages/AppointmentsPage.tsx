@@ -30,7 +30,7 @@ export default function AppointmentsPage() {
         <LoginGate
           title="Your bookings live here"
           text="Log in to see what's coming up and what you've had done."
-          perks={['See upcoming and past bookings', 'Reschedule or cancel in a couple of taps', 'Rebook a favourite in one tap']}
+          perks={['See upcoming and past bookings', 'Reschedule or cancel', 'Rebook a favourite in one tap']}
         />
       </div>
     );
