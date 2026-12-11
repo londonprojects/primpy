@@ -177,7 +177,7 @@ The price is a **placeholder** (`FOR_BUSINESS.pricingPlaceholder` in `src/config
 
 **Claim your listing.** Venues imported by the listing API with status `listed` have no owner account.
 Their pages show "Is this your business? Claim it" (`src/components/ClaimListingLink.tsx`) →
-`/claim/:id` files a `venue_claim_requests` doc → a Primpy admin (role `admin`) reviews it at
+`/claim/:id` files a `venue_claim_requests` doc → a Primpy admin (Firebase Auth custom claim `admin: true`, set with `getAuth().setCustomUserClaims(uid, { admin: true })` — never `users/{uid}.role`, which venues can set themselves) reviews it at
 `/admin/claims` (verify the claimant, e.g. call the venue) → **Approve** calls `primpy_reviewVenueClaim`,
 which stores a hashed one-time token on the listing and emails the claimant a `/claim/:id?token=…` link
 (valid 14 days; also shown to the admin) → the claimant logs in **with the same email** and

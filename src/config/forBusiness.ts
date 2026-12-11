@@ -8,12 +8,12 @@ import { cities } from './cities';
 
 export const FOR_BUSINESS_PERKS: { title: string; text: string }[] = [
   {
-    title: 'No new-client commission',
-    text: 'Clients who find you on Primpy are your clients. We don’t take a cut of their first booking, or any booking after it.',
+    title: 'No sign-up or monthly fee',
+    text: 'Pay-at-venue bookings cost you nothing. On card bookings you keep 85% — the same for a brand-new client as for a regular.',
   },
   {
-    title: 'One fair, flat fee',
-    text: 'One simple price you can plan around, whether you take ten bookings a month or a thousand.',
+    title: 'No new-client premium',
+    text: 'We don’t charge more for clients we find you. One simple rate you can plan around.',
   },
   {
     title: 'Real-time availability',
@@ -35,8 +35,8 @@ export const FOR_BUSINESS_STEPS: { title: string; text: string }[] = [
 export const FOR_BUSINESS_FAQ: { q: string; a: string }[] = [
   { q: 'How much does Primpy cost?', a: FOR_BUSINESS.pricingPlaceholder },
   {
-    q: 'Do you charge commission on new clients?',
-    a: 'No. Primpy doesn’t take a commission on the new clients it sends you.',
+    q: 'Do you charge more for new clients?',
+    a: 'No. Pay-at-venue bookings are free, and on card bookings you keep 85% whether the client is new or a regular.',
   },
   {
     q: 'My venue is already on Primpy. How do I take it over?',

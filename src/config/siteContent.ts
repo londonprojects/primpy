@@ -23,9 +23,9 @@ export const BUSINESS_SIGNUP = {
 export const FOR_BUSINESS = {
   h1: 'Fill your chair, keep your clients',
   intro:
-    'Primpy brings new clients to salons, barbers and spas, with no commission on the clients we send you and one fair flat fee.',
+    'Primpy brings new clients to salons, barbers and spas. No sign-up or monthly fee, nothing on pay-at-venue bookings, and you keep 85% of card bookings.',
   /** TODO(owner-pricing): PLACEHOLDER — confirm the real price before launch. Do not publish as-is. */
-  pricingPlaceholder: '[PRICE TO CONFIRM] Flat monthly fee — one simple price, no commission on new clients, cancel any time.',
+  pricingPlaceholder: '[PRICE TO CONFIRM] Free to list. Pay-at-venue bookings: no fee. Card bookings: you keep 85% (Primpy keeps 15%; confirm how card processing fees are split). No extra charge for new clients.',
 };
 
 /** /city/:slug landing copy (SUPPLY). */
@@ -73,9 +73,9 @@ export const PAGE_SEO: Record<string, PageSeo> = {
     ]),
   ),
   '/for-business': {
-    title: 'Primpy for business — list your salon, no new-client commission',
+    title: 'Primpy for business — list your salon free, keep 85% of card bookings',
     description:
-      'List your salon, barbershop or spa on Primpy. No commission on new clients, one fair flat fee, online booking and card payments built in.',
+      'List your salon, barbershop or spa on Primpy free. No fee on pay-at-venue bookings, keep 85% of card bookings, no extra charge for new clients.',
     h1: FOR_BUSINESS.h1,
     intro: FOR_BUSINESS.intro,
   },

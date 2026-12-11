@@ -829,9 +829,11 @@ import {
  * Returns { status, claimUrl?, expiresAt?, emailed? } so the admin can also send the link by hand.
  */
 export const primpy_reviewVenueClaim = onCall({ region: 'europe-west2', secrets: [RESEND_API_KEY] }, async (req) => {
-  const uid = signedInCustomer(req)
-  const callerSnap = await db.doc(`users/${uid}`).get()
-  if (!callerSnap.exists || callerSnap.get('role') !== 'admin') {
+  signedInCustomer(req)
+  // Only a Firebase Auth custom claim counts: `role: 'admin'` on users/{uid} is a venue role and is
+  // owner-writable, so it must never grant team powers. Set the claim with the Admin SDK:
+  //   getAuth().setCustomUserClaims(uid, { admin: true })
+  if (req.auth?.token?.admin !== true) {
     throw new HttpsError('permission-denied', 'Only Primpy admins can review claim requests.')
   }
   const input = parseReviewInput(req.data)

@@ -77,6 +77,8 @@ export interface Venue {
   // --- REVIEWS agent ---
   /** Free cancellation window in hours from the venue doc (`cancellationHours`); absent = site default. */
   cancellationHours?: number;
+  /** Weekly hours from the venue doc: { monday: 'HH:MM-HH:MM' | 'closed', … }; absent days use the site default. */
+  openingHours?: Partial<Record<'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday', string>>;
   // --- end REVIEWS ---
 }
 

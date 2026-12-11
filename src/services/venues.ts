@@ -146,7 +146,19 @@ export function mapVenue(id: string, d: Record<string, unknown>): Venue {
     claimable: isClaimableListing(d) || undefined,
     // REVIEWS agent: venue's own free-cancellation window, if set (else the site default).
     cancellationHours: cancellationHours(d),
+    openingHours: openingHours(d),
   };
+}
+
+function openingHours(d: Record<string, unknown>): Venue['openingHours'] {
+  const raw = d.openingHours;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: NonNullable<Venue['openingHours']> = {};
+  for (const k of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === 'string') out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** REVIEWS agent: `cancellationHours` (or `freeCancellationHours`) on the venue doc, 0–168h. */

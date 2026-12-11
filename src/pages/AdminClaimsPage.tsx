@@ -3,9 +3,11 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { listClaimRequests, reviewClaim, type ClaimRequest } from '../services/supply';
 import { ErrorCard, LoginGate, Spinner } from '../components/ui';
+import { auth } from '../firebase';
 
 /**
- * `/admin/claims` — Primpy admins (users with role `admin`) review "claim your listing" requests.
+ * `/admin/claims` — Primpy admins (Firebase Auth custom claim `admin: true`, set with the Admin SDK;
+ * NOT users/{uid}.role, which is a venue role and owner-writable) review "claim your listing" requests.
  * Approve = check the claimant first (e.g. call the venue's listed number), then issue a claim link
  * (emailed to the claimant and shown here to copy). Venue suggestions are read in the Firebase
  * console (`venue_suggestions`); the rules allow no client reads of them.
@@ -17,6 +19,20 @@ export default function AdminClaimsPage() {
   const [busyId, setBusyId] = useState('');
   const [links, setLinks] = useState<Record<string, { url: string; emailed: boolean }>>({});
   const [rowError, setRowError] = useState<Record<string, string>>({});
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setIsAdmin(null);
+    const u = auth.currentUser;
+    if (!user || !u) return;
+    u.getIdTokenResult()
+      .then((t) => live && setIsAdmin(t.claims.admin === true))
+      .catch(() => live && setIsAdmin(false));
+    return () => {
+      live = false;
+    };
+  }, [user]);
 
   const load = useCallback(() => {
     setError('');
@@ -27,11 +43,12 @@ export default function AdminClaimsPage() {
   }, []);
 
   useEffect(() => {
-    if (user?.role === 'admin') load();
-  }, [user, load]);
+    if (isAdmin) load();
+  }, [isAdmin, load]);
 
   if (!user) return <div className="wrap page"><LoginGate title="Admin" text="Log in with a Primpy admin account." /></div>;
-  if (user.role !== 'admin') {
+  if (isAdmin === null) return <div className="wrap page"><Spinner /></div>;
+  if (!isAdmin) {
     return (
       <div className="wrap page">
         <div className="empty"><div className="empty-title">Admins only</div><p>This page is for the Primpy team.</p></div>

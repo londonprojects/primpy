@@ -13,8 +13,9 @@ import FloatingBar, { BarSpacer } from '../components/FloatingBar';
 import Gallery from '../components/Gallery';
 import { MapPlaceholder, Spinner } from '../components/ui';
 import { MAPTILER_KEY, MapView } from '../components/MapView';
-import { CLOSING_TIME } from '../config/slots';
-import { bookUrl, isClosed } from '../utils/booking';
+import { hoursOn, weekHours } from '../utils/hours';
+import ClaimListingLink from '../components/ClaimListingLink';
+import { bookUrl } from '../utils/booking';
 import { fmtDur, money, todayISO } from '../utils/format';
 import NotFoundPage from './NotFoundPage';
 
@@ -101,7 +102,8 @@ export default function VenuePage() {
   const total = items.reduce((a, t) => a + t.price, 0);
   const dur = items.reduce((a, t) => a + t.duration, 0);
   const saved = isSaved(venue.id);
-  const closedToday = isClosed(todayISO());
+  const today = hoursOn(venue, todayISO());
+  const closedToday = today.closed;
   // Every chosen treatment bookable on Spot Slots: one card checkout where each gets its own day and time.
   const checkoutIds = spotCompany ? spotCheckoutIds(items) : null;
 
@@ -155,7 +157,7 @@ export default function VenuePage() {
               </span>
               <span className={`hero-pill hero-pill-dark${closedToday ? ' closed' : ''}`}>
                 <i aria-hidden="true" />
-                {closedToday ? 'Closed today' : `Open today · until ${CLOSING_TIME}`}
+                {closedToday ? 'Closed today' : `Open today · until ${today.close}`}
               </span>
             </div>
             <h1 className="h-venue">
@@ -269,7 +271,7 @@ export default function VenuePage() {
               </li>
               <li>
                 <span className="k">◷</span>
-                <span>{closedToday ? 'Closed today' : `Open today · 9:00 – ${CLOSING_TIME}`}</span>
+                <span>{closedToday ? 'Closed today' : `Open today · ${today.open} – ${today.close}`}</span>
               </li>
             </ul>
           </div>
@@ -371,14 +373,19 @@ function About({ venue }: { venue: Venue }) {
       </p>
       <div className="card" style={{ flex: '1 1 280px', padding: 20, borderRadius: 20 }}>
         <div style={{ fontWeight: 700, marginBottom: 10 }}>Opening hours</div>
-        <div className="sum-row" style={{ padding: '8px 0', borderBottom: '1px solid var(--hair)', fontSize: 15 }}>
-          <span>Mon – Sat</span>
-          <span>9:00 – {CLOSING_TIME}</span>
-        </div>
-        <div className="sum-row muted" style={{ padding: '8px 0', fontSize: 15 }}>
-          <span>Sunday</span>
-          <span>Closed</span>
-        </div>
+        {weekHours(venue).map((h, i, all) => (
+          <div
+            key={h.day}
+            className={`sum-row${h.closed ? ' muted' : ''}`}
+            style={{ padding: '8px 0', borderBottom: i < all.length - 1 ? '1px solid var(--hair)' : 0, fontSize: 15 }}
+          >
+            <span>{h.label}</span>
+            <span>{h.closed ? 'Closed' : `${h.open} – ${h.close}`}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{ flex: '1 1 100%' }}>
+        <ClaimListingLink venue={venue} />
       </div>
     </div>
   );

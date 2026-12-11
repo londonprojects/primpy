@@ -111,7 +111,7 @@ export default function CityPage() {
       <section className="wrap" style={{ paddingBottom: 80 }}>
         <Link to="/for-business" className="biz-teaser">
           <span>
-            <strong>Own a salon in {city.name}?</strong> Get listed on Primpy — no commission on new clients.
+            <strong>Own a salon in {city.name}?</strong> Get listed on Primpy — free to list, no new-client premium.
           </span>
           <span className="biz-teaser-cta" aria-hidden="true">For business →</span>
         </Link>

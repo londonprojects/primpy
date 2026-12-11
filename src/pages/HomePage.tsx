@@ -155,7 +155,7 @@ export default function HomePage() {
       <section className="wrap" style={{ paddingBottom: 32 }}>
         <Link to="/for-business" className="biz-teaser">
           <span>
-            <strong>Own a salon, spa or barbershop?</strong> List it on Primpy — no commission on new clients.
+            <strong>Own a salon, spa or barbershop?</strong> List it on Primpy — free to list, no new-client premium.
           </span>
           <span className="biz-teaser-cta" aria-hidden="true">For business →</span>
         </Link>

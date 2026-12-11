@@ -46,12 +46,12 @@ export default function ForBusinessPage() {
         <div className="fb-pricing card card-pad-lg">
           <div>
             <div className="eyebrow" style={{ color: 'var(--teal)' }}>Pricing</div>
-            <h2 id="fb-pricing" className="h-section" style={{ margin: '6px 0 10px' }}>One fair, flat fee. No new-client commission.</h2>
+            <h2 id="fb-pricing" className="h-section" style={{ margin: '6px 0 10px' }}>Free to list. No new-client premium.</h2>
             {/* TODO(owner-pricing): replace the placeholder in src/config/siteContent.ts (FOR_BUSINESS.pricingPlaceholder). */}
             <p className="fb-placeholder" data-placeholder="pricing">{FOR_BUSINESS.pricingPlaceholder}</p>
           </div>
           <ul className="gate-perks" style={{ margin: 0 }}>
-            <li><span className="gate-tick" aria-hidden="true">✓</span>No commission on clients we send you</li>
+            <li><span className="gate-tick" aria-hidden="true">✓</span>No fee on pay-at-venue bookings</li>
             <li><span className="gate-tick" aria-hidden="true">✓</span>Online booking with real availability</li>
             <li><span className="gate-tick" aria-hidden="true">✓</span>Deposits and card payments</li>
             <li><span className="gate-tick" aria-hidden="true">✓</span>Email alerts for every booking</li>

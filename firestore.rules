@@ -224,8 +224,8 @@ service cloud.firestore {
       return (request.auth == null && !('uid' in d)) || (request.auth != null && d.get('uid', '') == request.auth.uid);
     }
     function supplyIsAdmin() {
-      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && userDoc().get('role', '') == 'admin';
+      // A custom auth claim, not users/{uid}.role: that role is a venue role and owner-writable.
+      return signedIn() && request.auth.token.get('admin', false) == true;
     }
     match /venue_suggestions/{id} {
       allow create: if request.resource.data.keys().hasAll(['citySlug', 'venueName', 'createdAt', 'source'])

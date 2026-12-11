@@ -36,7 +36,7 @@ export default function ClaimListingPage() {
   return (
     <div className="wrap w880 page">
       <div style={{ maxWidth: 540, margin: '0 auto' }}>
-        {error || !venue ? (
+        {error || !venue || venue.example ? (
           <Notice title="We couldn’t find this venue" text="The link may be out of date." />
         ) : token ? (
           <ClaimWithToken venue={venue} token={token} />
@@ -137,7 +137,7 @@ function RequestForm({ venue }: { venue: Venue }) {
       <VenueHead venue={venue} title={`Is ${venue.name} your business?`} />
       <p className="muted" style={{ fontSize: 15, margin: '0 0 18px' }}>
         Claim this listing to manage your treatments, prices, photos and bookings yourself. It’s free to claim, and there’s no
-        commission on new clients.
+        extra charge for new clients.
       </p>
       <form className="card card-pad-lg" onSubmit={submit} noValidate>
         <label className="field" style={{ marginBottom: 12 }}>
