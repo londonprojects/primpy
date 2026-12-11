@@ -159,12 +159,25 @@ function exampleVenues(): Venue[] {
 
 let venuesCache: Promise<Venue[]> | null = null;
 
+/** Firestore retries quietly while offline, so a stalled request would leave skeletons up forever. */
+const VENUES_TIMEOUT_MS = 8000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Loading venues timed out')), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 /** All bookable venues (providers) from the shared `users` collection. Cached per session. */
 export function fetchVenues(force = false): Promise<Venue[]> {
   if (!venuesCache || force) {
     const q = query(collection(db, 'users'), where('role', 'in', ['barber', 'admin']));
     venuesCache = authReady()
-      .then(() => getDocs(q))
+      .then(() => withTimeout(getDocs(q), VENUES_TIMEOUT_MS))
       .then((snap) =>
         snap.docs
           .map((docSnap) => mapVenue(docSnap.id, docSnap.data() as Record<string, unknown>))
@@ -174,6 +187,8 @@ export function fetchVenues(force = false): Promise<Venue[]> {
       .then((real) => (real.length >= 5 ? real : [...real, ...exampleVenues()]))
       .catch((e) => {
         venuesCache = null;
+        // In development (often without Firebase config) keep the app browsable with the examples.
+        if (import.meta.env.DEV) return exampleVenues();
         throw e;
       });
   }
