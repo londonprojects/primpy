@@ -104,7 +104,7 @@ export function LoginGate({ title, text, perks }: { title: string; text: string;
           Log in
         </button>
         {perks && perks.length > 0 && (
-          <button className="btn btn-outline h52" style={{ padding: '0 26px' }} onClick={() => openAuth()}>
+          <button className="btn btn-outline h52" style={{ padding: '0 26px' }} onClick={() => openAuth({ intent: 'signup' })}>
             Create account
           </button>
         )}

@@ -59,7 +59,7 @@ export function ExampleBadge() {
 export function QuickSlots({ venue, pillStyle }: { venue: Venue; pillStyle?: React.CSSProperties }) {
   const navigate = useNavigate();
   // Examples can't be booked; pages show one banner for that instead of a line per card.
-  if (venue.example) return <span className="none" aria-hidden="true" />;
+  if (venue.example) return null;
   const first = venue.treatments[0];
   const slots = first ? slotsLeftToday() : [];
   if (!slots.length) return <span className="none">No times left today</span>;
@@ -116,9 +116,12 @@ export function SlotCard({
         </button>
         {heart && <Heart venueId={v.id} />}
       </div>
-      <div className="vcard-slots">
-        <QuickSlots venue={v} />
-      </div>
+      {/* Examples can't be booked, so they get no empty time-slot band. */}
+      {!v.example && (
+        <div className="vcard-slots">
+          <QuickSlots venue={v} />
+        </div>
+      )}
     </div>
   );
 }

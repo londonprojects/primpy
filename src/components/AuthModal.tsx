@@ -57,7 +57,9 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
     setError('');
   };
 
-  const cont = () => (EMAIL_RE.test(email) ? go('password') : setError('Enter a valid email address.'));
+  const signup = options.intent === 'signup';
+  const cont = () =>
+    EMAIL_RE.test(email) ? go(signup ? 'register' : 'password') : setError('Enter a valid email address.');
 
   const login = () =>
     pw
@@ -120,7 +122,7 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
         {step === 'email' && (
           <form onSubmit={(e) => submit(e, cont)}>
             <h2 className="display" style={{ fontWeight: 700, fontSize: 30, letterSpacing: '-.02em', margin: '0 0 18px' }}>
-              Log in or sign up
+              {signup ? 'Create your account' : 'Log in or sign up'}
             </h2>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {/* TODO(design): swap in the official Sign in with Apple / Google button assets. */}

@@ -9,6 +9,8 @@ export interface AuthOptions {
   /** Runs after sign-in / sign-up. Without it, new accounts go to /verify or /onboard. */
   onSuccess?: (r: AuthResult) => void;
   startAt?: 'email' | 'password';
+  /** 'signup': word the email step for new users and go straight to account details. */
+  intent?: 'login' | 'signup';
 }
 
 interface UiValue {

@@ -50,8 +50,10 @@ export default function SearchPage() {
   /** The q value this page last wrote to the URL while typing (not converted to a category mid-typing). */
   const typed = useRef<string | null>(null);
 
+  // Build on the live URL, not the `params` from this render: several updates can land before the
+  // router re-renders (e.g. a q→category conversion followed by the typing debounce).
   const setParam = (patch: Record<string, string>) => {
-    const next = new URLSearchParams(params);
+    const next = new URLSearchParams(window.location.search);
     Object.entries(patch).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)));
     setParams(next, { replace: true });
   };
@@ -59,7 +61,8 @@ export default function SearchPage() {
   // Typing updates the URL after a pause.
   useEffect(() => {
     const t = window.setTimeout(() => {
-      if (q !== urlQ || area !== urlArea) {
+      const live = new URLSearchParams(window.location.search);
+      if (q !== (live.get('q') ?? '') || area !== (live.get('area') ?? '')) {
         typed.current = q;
         setParam({ q, area });
       }
