@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { deleteMyReviews } from '../services/reviews';
+import { deletePushData } from '../pwa/push'; // APP agent
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
 import { cancelAppointment } from '../services/appointments';
@@ -45,6 +46,7 @@ export default function PrivacyPage() {
         await Promise.all([
           ...bookings.filter(isUpcoming).map((b) => cancelAppointment(b.id)),
           deleteMyReviews(user.id), // REVIEWS agent
+          deletePushData(user.id), // APP agent: device tokens + offers opt-in
         ]);
       });
       navigate('/');

@@ -11,7 +11,7 @@
  * functions/push.js reads it, sends reminders and prunes tokens FCM reports as dead.
  * `marketingPush: true` opts in to last-minute slot offers.
  */
-import { deleteField, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, deleteField, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { app, db } from '../firebase';
 import { readLocal, removeLocal, writeLocal } from '../services/localStore';
 import { isNative, pushPlatform } from './platform';
@@ -150,4 +150,10 @@ export async function refreshPushToken(uid: string): Promise<void> {
   } catch {
     /* offline or permission revoked: the reminder job prunes dead tokens */
   }
+}
+
+/** Account deletion: stop pushes here and delete users/{uid}/private/push. Never throws. */
+export async function deletePushData(uid: string): Promise<void> {
+  await disablePush(uid).catch(() => undefined);
+  await deleteDoc(pushDoc(uid)).catch(() => undefined);
 }
