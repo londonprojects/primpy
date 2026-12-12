@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useUi } from '../context/UiContext';
 import { useVenue } from '../hooks/useVenues';
 import { usePageMeta } from '../hooks/usePageMeta';
-import { claimListedVenue, isEmail, requestClaim, type ClaimRole } from '../services/supply';
+import { ClaimSubmitError, claimListedVenue, isEmail, requestClaim, type ClaimRole } from '../services/supply';
 import { Spinner } from '../components/ui';
 import type { Venue } from '../types';
 
@@ -97,7 +97,7 @@ function RequestForm({ venue }: { venue: Venue }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sentRef, setSentRef] = useState('');
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,16 +106,20 @@ function RequestForm({ venue }: { venue: Venue }) {
     setBusy(true);
     setError('');
     try {
-      await requestClaim({ venueId: venue.id, venueName: venue.name, claimantName: name, claimantEmail: email, claimantPhone: phone, role, message });
-      setSent(true);
-    } catch {
-      setError('We couldn’t send your request. Please try again.');
+      const res = await requestClaim({ venueId: venue.id, venueName: venue.name, claimantName: name, claimantEmail: email, claimantPhone: phone, role, message });
+      setSentRef(res.supportRef);
+    } catch (err) {
+      if (err instanceof ClaimSubmitError) {
+        setError(`We couldn’t send your request (${err.errorCode}). Please try again or quote reference ${err.supportRef}.`);
+      } else {
+        setError('We couldn’t send your request. Please try again.');
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  if (sent) {
+  if (sentRef) {
     return (
       <>
         <VenueHead venue={venue} title="Thanks — we’re on it" />
@@ -124,8 +128,11 @@ function RequestForm({ venue }: { venue: Venue }) {
             We’ll check that you run <strong>{venue.name}</strong> (usually with a quick call to the venue’s number) and then email{' '}
             <strong>{email.trim()}</strong> a link to take over the listing.
           </p>
-          <p className="muted" style={{ marginBottom: 0 }}>
+          <p className="muted">
             When the link arrives, log in or sign up with that same email address. Your page stays live and bookable the whole time.
+          </p>
+          <p className="muted" style={{ marginBottom: 0, fontSize: 13 }}>
+            Support reference: <code>{sentRef}</code>
           </p>
         </div>
       </>

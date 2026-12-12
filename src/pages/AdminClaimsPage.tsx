@@ -63,7 +63,20 @@ export default function AdminClaimsPage() {
     try {
       const res = await reviewClaim(r.id, decision);
       if (res.claimUrl) setLinks((m) => ({ ...m, [r.id]: { url: res.claimUrl!, emailed: !!res.emailed } }));
-      setRows((list) => list?.map((x) => (x.id === r.id ? { ...x, status: res.status, linkExpiresAt: res.expiresAt ?? x.linkExpiresAt } : x)) ?? null);
+      setRows(
+        (list) =>
+          list?.map((x) =>
+            x.id === r.id
+              ? {
+                  ...x,
+                  status: res.status,
+                  supportRef: res.supportRef ?? x.supportRef,
+                  emailStatus: res.emailStatus ?? x.emailStatus,
+                  linkExpiresAt: res.expiresAt ?? x.linkExpiresAt,
+                }
+              : x,
+          ) ?? null,
+      );
     } catch (e) {
       setRowError((m) => ({ ...m, [r.id]: e instanceof Error ? e.message : 'Failed.' }));
     } finally {
@@ -95,6 +108,13 @@ export default function AdminClaimsPage() {
                     {r.claimantPhone ? ` · ${r.claimantPhone}` : ''}
                     {r.createdAt ? ` · ${new Date(r.createdAt).toLocaleString('en-GB')}` : ''}
                   </div>
+                  {(r.supportRef || r.emailStatus) && (
+                    <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+                      {r.supportRef ? <>Ref: <code>{r.supportRef}</code></> : null}
+                      {r.supportRef && r.emailStatus ? ' · ' : null}
+                      {r.emailStatus ? <>Email: <strong>{r.emailStatus}</strong>{r.emailErrorCode ? ` (${r.emailErrorCode})` : ''}</> : null}
+                    </div>
+                  )}
                   {r.message && <p style={{ margin: '8px 0 0', fontSize: 14 }}>“{r.message}”</p>}
                 </div>
                 <span className={`status-pill claim-status-${r.status}`}>{r.status}</span>

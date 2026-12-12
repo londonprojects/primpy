@@ -243,7 +243,8 @@ service cloud.firestore {
     }
     match /venue_claim_requests/{id} {
       allow create: if request.resource.data.keys().hasAll(['venueId', 'venueName', 'claimantName', 'claimantEmail', 'role', 'status', 'createdAt'])
-        && request.resource.data.keys().hasOnly(['venueId', 'venueName', 'claimantName', 'claimantEmail', 'claimantPhone', 'role', 'message', 'uid', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['venueId', 'venueName', 'claimantName', 'claimantEmail', 'claimantPhone', 'role', 'message', 'uid', 'status', 'createdAt', 'supportRef'])
+        && (!('supportRef' in request.resource.data) || (request.resource.data.supportRef is string && request.resource.data.supportRef.matches('^CLM-[A-Z0-9]{6,12}$')))
         && request.resource.data.venueId is string && request.resource.data.venueId.matches('^[A-Za-z0-9_-]{1,128}$')
         && supplyStr(request.resource.data, 'venueName', 1, 200)
         && supplyStr(request.resource.data, 'claimantName', 2, 120)
