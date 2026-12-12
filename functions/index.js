@@ -808,8 +808,9 @@ export const primpy_spotSlotsWebhook = onRequest(
   },
 )
 
-/* ---------- SUPPLY agent: claim an imported listing (see venueClaims.js) ---------- */
+/* ---------- SUPPLY agent: claim an imported listing (see venueClaims.js & claimObservability.js) ---------- */
 // ESM imports are hoisted, so they can live in this block.
+import { onSchedule as supplyOnSchedule } from 'firebase-functions/v2/scheduler'
 import {
   CLAIM_REQUESTS,
   OWNER_CLAIM_FIELDS,
@@ -823,13 +824,136 @@ import {
   parseReviewInput,
   reviewState,
 } from './venueClaims.js'
+import {
+  ALERT_EMAIL_STATUSES,
+  CLAIM_ALERTS_COLLECTION,
+  CLAIM_EVENTS_COLLECTION,
+  SUBMIT_FAILURE_WINDOW_MS,
+  buildSafeAlert,
+  buildSafeClaimEvent,
+  evaluateSubmitFailureAlert,
+  findStuckPendingClaimAlerts,
+  generateSupportRef,
+  normalizeSupportRef,
+  parseResendWebhookEvent,
+  parseSubmitFailureInput,
+  verifyResendSignature,
+} from './claimObservability.js'
+
+const RESEND_WEBHOOK_SECRET = defineSecret('PRIMPY_RESEND_WEBHOOK_SECRET')
+
+/** Write a strictly PII-free claim lifecycle event to `claim_events` and structured Cloud Logging. */
+async function recordClaimEvent(fields) {
+  const ev = buildSafeClaimEvent(fields)
+  console.log(JSON.stringify({ kind: 'claim_event', ...ev }))
+  try {
+    await db.collection(CLAIM_EVENTS_COLLECTION).add({ ...ev, recordedAt: FieldValue.serverTimestamp() })
+  } catch {
+    console.error(JSON.stringify({ kind: 'claim_event_write_failed', stage: ev.stage, supportRef: ev.supportRef }))
+  }
+  return ev
+}
+
+/** Write a strictly PII-free operational alert to `claim_alerts`, Cloud Logging, and optional webhook. */
+async function emitClaimAlert(alertFields, { dedupeId = null } = {}) {
+  const alert = buildSafeAlert(alertFields)
+  if (dedupeId) {
+    const ref = db.collection(CLAIM_ALERTS_COLLECTION).doc(dedupeId.replace(/\//g, '_'))
+    const created = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref)
+      if (snap.exists) return false
+      tx.create(ref, { ...alert, recordedAt: FieldValue.serverTimestamp() })
+      return true
+    })
+    if (!created) return { emitted: false, alert }
+  } else {
+    await db.collection(CLAIM_ALERTS_COLLECTION).add({ ...alert, recordedAt: FieldValue.serverTimestamp() })
+  }
+  console.error(JSON.stringify({ severity: 'ALERT', kind: 'claim_alert', ...alert }))
+  const hook = (process.env.PRIMPY_ALERT_WEBHOOK_URL || '').trim()
+  if (hook) {
+    await fetch(hook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(alert),
+    }).catch(() => {
+      console.error(JSON.stringify({ kind: 'claim_alert_webhook_failed', type: alert.type }))
+    })
+  }
+  return { emitted: true, alert }
+}
+
+/** Record a safe telemetry event whenever a claim request doc is saved to Firestore. */
+export const primpy_onClaimRequestCreated = onDocumentCreated(
+  { document: `${CLAIM_REQUESTS}/{requestId}`, region: 'europe-west2' },
+  async (event) => {
+    if (!event.data) return
+    const requestId = event.params.requestId
+    const data = event.data.data() || {}
+    let supportRef = normalizeSupportRef(data.supportRef)
+    if (!supportRef) {
+      supportRef = generateSupportRef()
+      await event.data.ref.set({ supportRef }, { merge: true }).catch(() => {})
+    }
+    await recordClaimEvent({
+      stage: 'request_saved',
+      outcome: 'ok',
+      supportRef,
+      requestId,
+      venueId: typeof data.venueId === 'string' ? data.venueId : null,
+      status: typeof data.status === 'string' ? data.status : 'pending',
+    })
+  },
+)
+
+/**
+ * Safe telemetry endpoint called by the browser if saving a `venue_claim_requests` doc fails.
+ * Accepts ONLY { supportRef, venueId, errorCode } (never PII) and alerts on repeated failures.
+ */
+export const primpy_recordClaimSubmitFailure = onCall({ region: 'europe-west2' }, async (req) => {
+  const parsed = parseSubmitFailureInput(req.data)
+  if (!parsed.ok) throw new HttpsError('invalid-argument', parsed.message)
+  const { supportRef, venueId, errorCode } = parsed.value
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+
+  await recordClaimEvent({
+    stage: 'form_submit',
+    outcome: 'failed',
+    supportRef,
+    venueId,
+    errorCode,
+    timestamp: nowIso,
+  })
+
+  // Check for repeated submit failures within the rolling window and alert if threshold is reached.
+  try {
+    const sinceIso = new Date(nowMs - SUBMIT_FAILURE_WINDOW_MS).toISOString()
+    const snap = await db
+      .collection(CLAIM_EVENTS_COLLECTION)
+      .where('stage', '==', 'form_submit')
+      .where('outcome', '==', 'failed')
+      .where('timestamp', '>=', sinceIso)
+      .limit(50)
+      .get()
+    const alert = evaluateSubmitFailureAlert(snap.docs.map((d) => d.data()), nowMs)
+    if (alert) {
+      const bucket = Math.floor(nowMs / SUBMIT_FAILURE_WINDOW_MS)
+      await emitClaimAlert(alert, { dedupeId: `submit_failures_${bucket}` })
+    }
+  } catch {
+    console.error(JSON.stringify({ kind: 'claim_submit_failure_alert_check_failed', supportRef }))
+  }
+
+  return { recorded: true, supportRef, errorCode }
+})
 
 /**
  * Admin-only: approve (issue + email a claim link) or reject a `venue_claim_requests` doc.
- * Returns { status, claimUrl?, expiresAt?, emailed? } so the admin can also send the link by hand.
+ * Returns { status, supportRef, claimUrl?, expiresAt?, emailed?, emailStatus? }.
  */
 export const primpy_reviewVenueClaim = onCall({ region: 'europe-west2', secrets: [RESEND_API_KEY] }, async (req) => {
-  signedInCustomer(req)
+  const uid = signedInCustomer(req)
   // Only a Firebase Auth custom claim counts: `role: 'admin'` on users/{uid} is a venue role and is
   // owner-writable, so it must never grant team powers. Set the claim with the Admin SDK:
   //   getAuth().setCustomUserClaims(uid, { admin: true })
@@ -851,32 +975,123 @@ export const primpy_reviewVenueClaim = onCall({ region: 'europe-west2', secrets:
   const state = reviewState(request, venue, decision)
   if (!state.ok) throw new HttpsError(state.code, state.message)
 
+  const supportRef = normalizeSupportRef(request.supportRef) || generateSupportRef()
+
   if (decision === 'reject') {
-    await reqRef.set(buildRejection({ reviewerUid: uid, note }), { merge: true })
-    return { status: 'rejected' }
+    await reqRef.set(buildRejection({ reviewerUid: uid, supportRef, note }), { merge: true })
+    await recordClaimEvent({
+      stage: 'admin_review',
+      outcome: 'ok',
+      supportRef,
+      requestId,
+      venueId,
+      reviewerUid: uid,
+      status: 'rejected',
+    })
+    return { status: 'rejected', supportRef }
   }
 
   const rawToken = generatePreviewToken()
-  const { venuePatch, requestPatch, expiresAt } = buildApproval({ requestId, rawToken, reviewerUid: uid, note })
+  const { venuePatch, requestPatch, expiresAt } = buildApproval({
+    requestId,
+    rawToken,
+    reviewerUid: uid,
+    supportRef,
+    note,
+  })
   await venueRef.set(venuePatch, { merge: true })
   await reqRef.set(requestPatch, { merge: true })
+  await recordClaimEvent({
+    stage: 'admin_review',
+    outcome: 'ok',
+    supportRef,
+    requestId,
+    venueId,
+    reviewerUid: uid,
+    status: 'approved',
+  })
 
   const url = claimUrl(SITE_URL, venueId, rawToken)
+  const nowIso = new Date().toISOString()
   let emailed = false
+  let emailStatus = 'failed'
+  let emailProviderId = null
   try {
-    const mail = claimLinkEmail({ venueName: venue.shopName || request.venueName, claimantName: request.claimantName, url, expiresAt })
+    const mail = claimLinkEmail({
+      venueName: venue.shopName || request.venueName,
+      claimantName: request.claimantName,
+      url,
+      expiresAt,
+      supportRef,
+    })
     const sent = await sendEmail({
       apiKey: RESEND_API_KEY.value(),
       from: EMAIL_FROM,
       idempotencyKey: `primpy-claim-${requestId}-${venuePatch.ownerClaimTokenHash.slice(0, 16)}`,
       to: request.claimantEmail,
+      tags: [
+        { name: 'support_ref', value: supportRef },
+        { name: 'request_id', value: requestId },
+      ],
       ...mail,
     })
-    emailed = !sent?.skipped
-  } catch (err) {
-    console.error(`[primpy] claim link email failed for ${requestId}`, err)
+    if (sent?.skipped) {
+      emailStatus = 'skipped'
+      emailed = false
+    } else {
+      emailStatus = 'accepted'
+      emailProviderId = typeof sent?.id === 'string' ? sent.id : null
+      emailed = true
+    }
+    await reqRef.set(
+      {
+        emailStatus,
+        emailProviderId,
+        emailUpdatedAt: nowIso,
+        emailErrorCode: null,
+      },
+      { merge: true },
+    )
+    await recordClaimEvent({
+      stage: 'email_send',
+      outcome: emailed ? 'ok' : 'skipped',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus,
+      emailProviderId,
+    })
+  } catch {
+    emailStatus = 'failed'
+    emailed = false
+    await reqRef.set(
+      {
+        emailStatus: 'failed',
+        emailUpdatedAt: nowIso,
+        emailErrorCode: 'EMAIL_SEND_FAILED',
+      },
+      { merge: true },
+    )
+    await recordClaimEvent({
+      stage: 'email_send',
+      outcome: 'failed',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus: 'failed',
+      errorCode: 'EMAIL_SEND_FAILED',
+    })
+    await emitClaimAlert({
+      type: 'CLAIM_EMAIL_FAILED',
+      severity: 'error',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus: 'failed',
+      errorCode: 'EMAIL_SEND_FAILED',
+    })
   }
-  return { status: 'approved', claimUrl: url, expiresAt, emailed }
+  return { status: 'approved', supportRef, claimUrl: url, expiresAt, emailed, emailStatus }
 })
 
 /**
@@ -902,10 +1117,14 @@ export const primpy_claimListedVenue = onCall({ region: 'europe-west2' }, async 
     const reqRef = requestId && !requestId.includes('/') ? db.collection(CLAIM_REQUESTS).doc(requestId) : null
     const reqSnap = reqRef ? await tx.get(reqRef) : null
     const request = reqSnap?.exists ? reqSnap.data() : null
+    const supportRef =
+      normalizeSupportRef(request?.supportRef) || normalizeSupportRef(listing?.ownerClaimSupportRef) || null
 
     const state = listedClaimState(venueId, listing, request, token, { uid, email })
     if (!state.ok) {
-      if (state.reason === 'already-yours') return { venueId: uid, shopName: String(listing?.shopName || 'Your venue'), already: true }
+      if (state.reason === 'already-yours') {
+        return { venueId: uid, shopName: String(listing?.shopName || 'Your venue'), already: true, requestId, supportRef }
+      }
       // Never 'not-found' from a callable here (the web app reads it as "not deployed").
       throw new HttpsError(state.reason === 'wrong-account' ? 'permission-denied' : 'failed-precondition', state.message)
     }
@@ -928,11 +1147,19 @@ export const primpy_claimListedVenue = onCall({ region: 'europe-west2' }, async 
     for (const f of OWNER_CLAIM_FIELDS) listingPatch[f] = FieldValue.delete()
     tx.set(listingRef, listingPatch, { merge: true })
     tx.set(reqRef, { status: 'claimed', claimedAt: nowIso, claimedBy: uid }, { merge: true })
-    return { venueId: uid, shopName: String(patch.shopName || 'Your venue'), already: false }
+    return { venueId: uid, shopName: String(patch.shopName || 'Your venue'), already: false, requestId, supportRef }
   })
 
-  // Bookings made against the imported listing follow it to the owner's account (best effort).
   if (!result.already) {
+    await recordClaimEvent({
+      stage: 'claim_completed',
+      outcome: 'ok',
+      supportRef: result.supportRef,
+      requestId: result.requestId,
+      venueId,
+      status: 'claimed',
+    })
+    // Bookings made against the imported listing follow it to the owner's account (best effort).
     try {
       const appts = await db.collection('appointments').where('barberId', '==', venueId).limit(450).get()
       if (!appts.empty) {
@@ -940,12 +1167,128 @@ export const primpy_claimListedVenue = onCall({ region: 'europe-west2' }, async 
         appts.docs.forEach((d) => batch.update(d.ref, { barberId: uid }))
         await batch.commit()
       }
-    } catch (err) {
-      console.error(`[primpy] moving bookings from ${venueId} to ${uid} failed`, err)
+    } catch {
+      console.error(JSON.stringify({ kind: 'claim_move_bookings_failed', venueId, supportRef: result.supportRef }))
     }
   }
-  return result
+  return { venueId: result.venueId, shopName: result.shopName, already: result.already, supportRef: result.supportRef }
 })
+
+/**
+ * Signed Resend webhook handler (also exposed at `POST /api/webhooks/resend` via Worker).
+ * Tracks claim email delivery (`accepted`, `delivered`, `bounced`, `complained`, `failed`)
+ * and emits PII-free alerts on bounced / failed emails.
+ */
+export const primpy_resendWebhook = onRequest(
+  { region: 'europe-west2', secrets: [RESEND_WEBHOOK_SECRET] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST')
+      res.status(405).json({ error: 'Method not allowed. Use POST.' })
+      return
+    }
+    const rawBody = req.rawBody ?? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}))
+    const ok = verifyResendSignature({
+      svixId: req.get('svix-id'),
+      svixTimestamp: req.get('svix-timestamp'),
+      svixSignature: req.get('svix-signature'),
+      rawBody,
+      secret: RESEND_WEBHOOK_SECRET.value(),
+    })
+    if (!ok) {
+      res.status(401).json({ error: 'Invalid webhook signature.' })
+      return
+    }
+
+    const parsed = parseResendWebhookEvent(req.body)
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error })
+      return
+    }
+    if (parsed.ignored) {
+      res.status(200).json({ ok: true, ignored: true })
+      return
+    }
+
+    const ev = parsed.event
+    let reqRef = ev.requestId ? db.collection(CLAIM_REQUESTS).doc(ev.requestId) : null
+    let reqSnap = reqRef ? await reqRef.get() : null
+    if (!reqSnap?.exists) {
+      const byProv = await db.collection(CLAIM_REQUESTS).where('emailProviderId', '==', ev.emailProviderId).limit(1).get()
+      if (!byProv.empty) {
+        reqSnap = byProv.docs[0]
+        reqRef = reqSnap.ref
+      }
+    }
+    if (!reqSnap?.exists) {
+      // Non-claim email (e.g. booking alert): acknowledge cleanly without logging PII.
+      res.status(200).json({ ok: true, matched: false })
+      return
+    }
+
+    const reqData = reqSnap.data() || {}
+    const requestId = reqSnap.id
+    const venueId = typeof reqData.venueId === 'string' ? reqData.venueId : null
+    const supportRef = normalizeSupportRef(reqData.supportRef) || ev.supportRef || null
+
+    await reqRef.set(
+      {
+        emailStatus: ev.emailStatus,
+        emailProviderId: ev.emailProviderId,
+        emailUpdatedAt: ev.createdAt,
+        emailErrorCode: ev.errorCode || null,
+      },
+      { merge: true },
+    )
+
+    await recordClaimEvent({
+      stage: 'email_delivery',
+      outcome: ALERT_EMAIL_STATUSES.has(ev.emailStatus) ? 'failed' : 'ok',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus: ev.emailStatus,
+      emailProviderId: ev.emailProviderId,
+      errorCode: ev.errorCode,
+    })
+
+    if (ALERT_EMAIL_STATUSES.has(ev.emailStatus)) {
+      const alertType = ev.emailStatus === 'bounced' ? 'CLAIM_EMAIL_BOUNCED' : 'CLAIM_EMAIL_FAILED'
+      await emitClaimAlert(
+        {
+          type: alertType,
+          severity: 'error',
+          supportRef,
+          requestId,
+          venueId,
+          emailStatus: ev.emailStatus,
+          emailProviderId: ev.emailProviderId,
+          errorCode: ev.errorCode,
+        },
+        { dedupeId: `email_${ev.emailStatus}_${ev.emailProviderId}` },
+      )
+    }
+
+    res.status(200).json({ ok: true, matched: true, emailStatus: ev.emailStatus, supportRef })
+  },
+)
+
+/** Scheduled check for pending claim requests stuck longer than 48 hours. */
+export const primpy_checkStuckClaims = supplyOnSchedule(
+  { schedule: 'every 6 hours', region: 'europe-west2' },
+  async () => {
+    const snap = await db.collection(CLAIM_REQUESTS).where('status', '==', 'pending').limit(200).get()
+    const nowMs = Date.now()
+    const dayBucket = new Date(nowMs).toISOString().slice(0, 10)
+    const alerts = findStuckPendingClaimAlerts(
+      snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      nowMs,
+    )
+    for (const alert of alerts) {
+      await emitClaimAlert(alert, { dedupeId: `stuck_${alert.requestId}_${dayBucket}` })
+    }
+  },
+)
 /* ---------- end SUPPLY ---------- */
 
 /* ---------- LOYALTY (agent LOYALTY): Primpy Rewards points + Refer a friend credit ----------

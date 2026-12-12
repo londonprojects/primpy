@@ -79,7 +79,7 @@ export function reviewState(request, venue, decision) {
 }
 
 /** Fields written on approval: on the venue doc (hash only) and on the request. */
-export function buildApproval({ requestId, rawToken, reviewerUid, note = '', nowMs = Date.now() }) {
+export function buildApproval({ requestId, rawToken, reviewerUid, supportRef = null, note = '', nowMs = Date.now() }) {
   const nowIso = new Date(nowMs).toISOString()
   const expiresAt = new Date(nowMs + CLAIM_LINK_TTL_MS).toISOString()
   return {
@@ -87,6 +87,7 @@ export function buildApproval({ requestId, rawToken, reviewerUid, note = '', now
       ownerClaimTokenHash: hashPreviewToken(rawToken),
       ownerClaimExpiresAt: expiresAt,
       ownerClaimRequestId: requestId,
+      ...(supportRef ? { ownerClaimSupportRef: supportRef } : {}),
       updatedAt: nowIso,
     },
     requestPatch: {
@@ -95,17 +96,19 @@ export function buildApproval({ requestId, rawToken, reviewerUid, note = '', now
       reviewedBy: reviewerUid,
       reviewNote: note,
       linkExpiresAt: expiresAt,
+      ...(supportRef ? { supportRef } : {}),
     },
     expiresAt,
   }
 }
 
-export function buildRejection({ reviewerUid, note = '', nowMs = Date.now() }) {
+export function buildRejection({ reviewerUid, supportRef = null, note = '', nowMs = Date.now() }) {
   return {
     status: 'rejected',
     reviewedAt: new Date(nowMs).toISOString(),
     reviewedBy: reviewerUid,
     reviewNote: note,
+    ...(supportRef ? { supportRef } : {}),
   }
 }
 
@@ -160,15 +163,16 @@ export function buildListingClaimedPatch(uid, nowIso) {
   }
 }
 
-export const OWNER_CLAIM_FIELDS = ['ownerClaimTokenHash', 'ownerClaimExpiresAt', 'ownerClaimRequestId']
+export const OWNER_CLAIM_FIELDS = ['ownerClaimTokenHash', 'ownerClaimExpiresAt', 'ownerClaimRequestId', 'ownerClaimSupportRef']
 
-/** Email to the claimant with their link. */
-export function claimLinkEmail({ venueName, claimantName, url, expiresAt }) {
+/** Email to the claimant with their link (includes supportRef for tracking). */
+export function claimLinkEmail({ venueName, claimantName, url, expiresAt, supportRef = null }) {
   const name = String(claimantName || '').trim() || 'there'
   const venue = String(venueName || 'your venue')
   const until = new Date(expiresAt).toUTCString().slice(0, 16)
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
   const subject = `Claim ${venue} on Primpy`
+  const refLine = supportRef ? `Support reference: ${supportRef}` : ''
   const text = [
     `Hi ${name},`,
     '',
@@ -176,6 +180,7 @@ export function claimLinkEmail({ venueName, claimantName, url, expiresAt }) {
     url,
     '',
     `Log in or sign up with this email address. The link works until ${until}.`,
+    ...(refLine ? ['', refLine] : []),
     '',
     '— Primpy · primpy.app',
   ].join('\n')
@@ -184,6 +189,6 @@ export function claimLinkEmail({ venueName, claimantName, url, expiresAt }) {
 <div style="background:#fff;border-radius:14px;padding:22px"><p>Hi ${esc(name)},</p>
 <p>Thanks for asking to manage <b>${esc(venue)}</b> on Primpy.</p>
 <p><a href="${esc(url)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:700">Claim ${esc(venue)}</a></p>
-<p style="font-size:14px;color:#555">Log in or sign up with this email address. The link works until ${esc(until)}.</p></div></div></body></html>`
+<p style="font-size:14px;color:#555">Log in or sign up with this email address. The link works until ${esc(until)}.</p>${supportRef ? `<p style="font-size:12px;color:#777;margin-top:16px">Support reference: <code>${esc(supportRef)}</code></p>` : ''}</div></div></body></html>`
   return { subject, text, html }
 }

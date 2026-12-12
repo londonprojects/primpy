@@ -7,7 +7,7 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
-    "lint": "node --check index.js && node --check emails.js && node --check send.js && node --check availability.js && node --check booking.js && node --check venueListingApi.js && node --check previewClaim.js && node --check spotSlotsSync.js && node --check spotSlotsWebhook.js && node --check venueClaims.js && node --check reviews.js && node --check loyalty.js && node --check loyaltyConfig.js && node --check push.js"
+    "lint": "node --check index.js && node --check emails.js && node --check send.js && node --check availability.js && node --check booking.js && node --check venueListingApi.js && node --check previewClaim.js && node --check spotSlotsSync.js && node --check spotSlotsWebhook.js && node --check venueClaims.js && node --check claimObservability.js && node --check reviews.js && node --check loyalty.js && node --check loyaltyConfig.js && node --check push.js"
   },
   "dependencies": {
     "firebase-admin": "^12.6.0",
