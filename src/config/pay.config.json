@@ -1,0 +1,8 @@
+{
+  "app": "primpy",
+  "workerUrl": "https://londonprojects-payments.REPLACE-ME.workers.dev",
+  "store": "firestore",
+  "prices": {
+    "venue_monthly": "price_REPLACE_venue_monthly"
+  }
+}
