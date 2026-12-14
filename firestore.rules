@@ -56,7 +56,11 @@ service cloud.firestore {
       return (byVenue
           ? keys.hasOnly(['status', 'date', 'time', 'rescheduledAt', 'hairReferencePhotos', 'customerReviewId', 'reviewImageUrl'])
           : keys.hasOnly(['status', 'hairReferencePhotos', 'customerReviewId', 'reviewImageUrl'])
-            && (!keys.hasAny(['status']) || d.status == 'cancelled'))
+            && (!keys.hasAny(['status']) || d.status == 'cancelled')
+            // PAYMENTS: a booking paid by card on Primpy is cancelled through primpy_cancelBooking,
+            // which applies the venue's refund policy. (Venues may still cancel: that refunds in full.)
+            && (!keys.hasAny(['status']) || resource.data.get('paymentIntentId', null) == null
+              || resource.data.get('amountPaid', 0) == 0))
         && d.status in ['scheduled', 'confirmed', 'completed', 'cancelled', 'no-show', 'noshow', 'rescheduled']
         && apptDateOk(d) && apptTimeOk(d) && strMax(d, 'rescheduledAt', 40);
     }
