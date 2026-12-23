@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVenue } from '../hooks/useVenues';
 import VenueReviews from '../components/VenueReviews';
 import TrustStrip from '../components/TrustStrip';
@@ -46,7 +46,7 @@ export default function VenuePage() {
   const { id } = useParams<{ id: string }>();
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
-  const { venue, loading, error } = useVenue(id);
+  const { venue, loading, error, movedTo } = useVenue(id);
   const { isSaved, toggleSaved } = useUserData();
   // REVIEWS agent: ?tab=reviews (from "See reviews" links) opens that tab.
   const [tab, setTab] = useState<Tab>(() => (sp.get('tab') === 'reviews' ? 'reviews' : 'treat'));
@@ -97,6 +97,8 @@ export default function VenuePage() {
       </div>
     );
   if (!venue) return <NotFoundPage kind="venue" />;
+  // Old link to a listing its owner has claimed: show the page at its own address.
+  if (movedTo) return <Navigate to={{ pathname: `/venue/${movedTo}`, search: sp.toString() }} replace />;
 
   const items = venue.treatments.filter((t) => sel.includes(t.id));
   const total = items.reduce((a, t) => a + t.price, 0);

@@ -11,6 +11,7 @@ import { EXAMPLE_VENUE_DOCS } from './exampleVenues';
 import type { Treatment, Venue } from '../types';
 import { categories, categoriesForText, categoryById } from '../config/categories';
 import { cityForVenueDoc, DEFAULT_CITY_SLUG } from '../config/cities';
+import { isPublicVenue, resolveVenue } from '../utils/venueMove';
 
 const DEFAULT_IMAGE =
   'https://images.unsplash.com/photo-1521590832167-7bcbfaa6381f?w=800&q=70';
@@ -221,9 +222,6 @@ export function invalidateVenuesCache(): void {
   venuesCache = null;
 }
 
-const isHiddenListing = (d: Record<string, unknown>) =>
-  d.listingStatus === 'preview' || d.listingStatus === 'claimed' || d.listingStatus === 'unlisted';
-
 /** Firestore retries quietly while offline, so a stalled request would leave skeletons up forever. */
 const VENUES_TIMEOUT_MS = 8000;
 
@@ -245,7 +243,7 @@ export function fetchVenues(force = false): Promise<Venue[]> {
       .then(() => withTimeout(getDocs(q), VENUES_TIMEOUT_MS))
       .then((snap) =>
         snap.docs
-          .filter((docSnap) => !isHiddenListing(docSnap.data() as Record<string, unknown>))
+          .filter((docSnap) => isPublicVenue(docSnap.id, docSnap.data() as Record<string, unknown>))
           .map((docSnap) => mapVenue(docSnap.id, docSnap.data() as Record<string, unknown>))
           .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name)),
       )
@@ -261,19 +259,13 @@ export function fetchVenues(force = false): Promise<Venue[]> {
   return venuesCache;
 }
 
-export async function fetchVenue(id: string, hops = 0): Promise<Venue | null> {
+/** One venue by id. A listing its owner has claimed opens as the owner's venue, so `id` may differ. */
+export async function fetchVenue(id: string): Promise<Venue | null> {
   if (id.startsWith('example-')) return exampleVenues().find((v) => v.id === id) ?? null;
   await authReady();
-  const ref = doc(db, 'users', id);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) return null;
-  const data = snap.data() as Record<string, unknown>;
-  // A listing that its owner has claimed now lives on the owner's own doc: follow it once, so
-  // links to the imported listing keep working (see functions/venueClaims.js).
-  if (data.listingStatus === 'claimed' && typeof data.claimedBy === 'string' && data.claimedBy && data.claimedBy !== id && hops < 2) {
-    return fetchVenue(data.claimedBy, hops + 1);
-  }
-  if (data.role !== 'barber' && data.role !== 'admin') return null;
-  if (isHiddenListing(data)) return null;
-  return mapVenue(snap.id, data);
+  const found = await resolveVenue(id, async (vid) => {
+    const snap = await getDoc(doc(db, 'users', vid));
+    return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+  });
+  return found && mapVenue(found.id, found.data);
 }
