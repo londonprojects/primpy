@@ -74,7 +74,7 @@ export default function BusinessSignupPage() {
 
         <p className="muted" style={{ textAlign: 'center', fontSize: 14, marginTop: 16 }}>
           Already have a business account?{' '}
-          <button type="button" className="btn-text" style={{ fontWeight: 700 }} onClick={() => openAuth()}>
+          <button type="button" className="btn-text" style={{ fontWeight: 700 }} onClick={() => openAuth({ onCreateAccount: setEmail })}>
             Log in
           </button>
         </p>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import type { AuthOptions } from '../context/UiContext';
-import { authErrorMessage } from '../utils/authError';
+import { authErrorMessage, loginErrorMessage } from '../utils/authError';
 import Logo from './Logo';
 
 export interface AuthResult {
@@ -31,7 +31,7 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
     else if (r.isNew) navigate(r.social ? '/onboard' : '/verify');
   };
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, message = authErrorMessage) => {
     setBusy(true);
     setError('');
     try {
@@ -39,7 +39,7 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
     } catch (e) {
       const code = (e as { code?: string })?.code;
       if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setError(authErrorMessage(e));
+        setError(message(e));
       }
     } finally {
       setBusy(false);
@@ -72,7 +72,7 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
             return;
           }
           done({ isNew: false, social: false });
-        })
+        }, loginErrorMessage)
       : setError('Enter your password.');
 
   const register = () => {
@@ -82,6 +82,13 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
       await signUp(email.trim(), pw, name.trim());
       done({ isNew: true, social: false });
     });
+  };
+
+  /** A page with its own sign-up form (business) takes over instead of making a customer account. */
+  const createAccount = () => {
+    if (!options.onCreateAccount) return go('register');
+    onClose();
+    options.onCreateAccount(email.trim());
   };
 
   const reset = () =>
@@ -180,7 +187,7 @@ export default function AuthModal({ options, onClose }: { options: AuthOptions; 
               <button type="button" className="btn-back" style={{ fontSize: 14 }} onClick={reset}>
                 Forgot password?
               </button>
-              <button type="button" className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={() => go('register')}>
+              <button type="button" className="btn-text" style={{ fontSize: 14, fontWeight: 700 }} onClick={createAccount}>
                 Create account
               </button>
             </div>
