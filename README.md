@@ -88,22 +88,15 @@ For social login, enable the **Google** and **Apple** providers under Authentica
 For the emailed links, set the custom action URL (Authentication → Templates) to
 `https://<your-domain>/reset`; that page handles both password reset and email verification.
 
-### Payments (Stripe)
+### Payments (Stripe, test mode, off by default)
 
-Set `VITE_STRIPE_PUBLISHABLE_KEY`. Without it the deposit / pay-in-full options are disabled and
-every booking is pay-at-venue. The browser never sets the amount: it calls the shared payments
-API at `VITE_API_BASE_URL` (see `src/services/payments.ts`):
-
-- `POST /payments/booking-intent` `{ venueId, treatmentIds, date, time, method, promoCode? }` → `{ clientSecret, paymentIntentId, amount }`
-- `POST /payments/refund` `{ appointmentId }` → `{ refunded }`
-
-Both take `Authorization: Bearer <Firebase ID token>`. **These endpoints still need building on the
-Express server.**
-
-The rules only let the browser create a booking with `amountPaid: 0`. A deposit / full booking
-must carry the `paymentIntentId` (`pi_…`) it was paid with, and the payments server's Stripe webhook
-should set `amountPaid` (with the Admin SDK) after checking that PaymentIntent succeeded and belongs
-to that customer and booking. Until then, prepaid bookings show £0 paid online.
+Customers can pay a deposit or in full by card, save cards, and get refunds by the venue's cancellation
+window; venues are paid their share after the visit. It all runs in Primpy's own Cloud Functions
+(`primpy_startBookingPayment`, `primpy_completeBookingPayment`, `primpy_cancelBooking`, `primpy_savedCards`,
+`primpy_venueStripeConnect`, `primpy_stripeWebhook`, `primpy_paymentsPayoutSweep`) and is switched off unless
+`PRIMPY_PAYMENTS_ENABLED=true` (functions) and `VITE_PRIMPY_PAYMENTS=true` + a `pk_test_` key (web).
+Only Stripe test keys are accepted. Setup, money flow and tests: [docs/PAYMENTS.md](docs/PAYMENTS.md).
+With payments off, bookings are pay-at-venue and card checkout stays on Spot Slots, as before.
 
 <!-- REVIEWS agent -->
 ### Reviews

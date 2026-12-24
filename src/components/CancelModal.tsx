@@ -3,11 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import type { Appointment, Venue } from '../types';
 import { fetchVenues } from '../services/venues';
 import { cancelAppointment } from '../services/appointments';
+import { cancelPaidBooking } from '../services/payments';
+import { freeCancelHours } from './TrustStrip';
 import { useUserData } from '../context/UserDataContext';
 import { appointmentTreatmentIds, bookUrl } from '../utils/booking';
 import { dayParts, money, msUntil } from '../utils/format';
 
-const DAY_MS = 86400000;
+const HOUR_MS = 3600000;
 
 /** Replaces window.confirm: booking summary, fee message, reschedule instead. */
 export default function CancelModal({ appointment: a, onClose }: { appointment: Appointment; onClose: () => void }) {
@@ -23,22 +25,30 @@ export default function CancelModal({ appointment: a, onClose }: { appointment: 
       .catch(() => undefined);
   }, [a.barberId]);
 
-  const late = msUntil(a.date, a.time) < DAY_MS;
+  // The venue's own free-cancellation window (default 24h); the server applies the same rule.
+  const hours = freeCancelHours(venue);
+  const late = msUntil(a.date, a.time) < hours * HOUR_MS;
   const paid = a.amountPaid;
   const keeps = late && paid > 0;
   const p = dayParts(a.date);
   const msg = keeps
-    ? `This is less than 24 hours away, so the ${money(paid)} deposit won’t be refunded.`
+    ? `This is less than ${hours} hours away, so the ${money(paid)} you paid won’t be refunded.`
     : late
       ? 'Nothing has been paid online, so cancelling is free.'
-      : `It’s more than 24 hours away, so cancelling is free${paid > 0 ? ` and your ${money(paid)} is refunded per the venue’s policy` : ''}.`;
+      : `It’s more than ${hours} hours away, so cancelling is free${paid > 0 ? ` and your ${money(paid)} is refunded to your card` : ''}.`;
 
   const confirm = async () => {
     setBusy(true);
     setError('');
     try {
-      await cancelAppointment(a.id);
-      patchBooking(a.id, { status: 'cancelled' });
+      if (a.paymentIntentId && paid > 0) {
+        // Paid on Primpy: through the server, so the refund follows the venue's policy.
+        const r = await cancelPaidBooking(a.id);
+        patchBooking(a.id, { status: 'cancelled', amountPaid: Math.max(0, paid - r.refunded) });
+      } else {
+        await cancelAppointment(a.id);
+        patchBooking(a.id, { status: 'cancelled' });
+      }
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not cancel. Please try again.');

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
@@ -7,6 +7,9 @@ import { BackLink, LoginGate, Spinner } from '../components/ui';
 import { ReferCard, RewardsCard } from '../components/RewardsCards'; // LOYALTY agent
 import { displayStatus } from '../utils/booking';
 import { dayParts, money } from '../utils/format';
+import { ONLINE_PAYMENTS } from '../config/payments';
+import { cardSetupSecret, listCards, removeCard, type SavedCard } from '../services/payments';
+import StripeForm from '../components/StripeForm';
 
 /**
  * Payment & receipts. Rewards + Refer a friend are real (agent LOYALTY; redemption waits on Spot
@@ -62,6 +65,7 @@ export default function WalletPage() {
       <RewardsCard userId={user.id} />
       <ReferCard />
 
+      {ONLINE_PAYMENTS ? <StripeCards /> : (
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div className="between" style={{ marginBottom: 10 }}>
           <h2 className="h-card">Cards</h2>
@@ -106,6 +110,7 @@ export default function WalletPage() {
           </div>
         ))}
       </div>
+      )}
 
       <div className="card card-pad" style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
@@ -141,6 +146,91 @@ export default function WalletPage() {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** Saved cards on the customer's Stripe customer (primpy_savedCards). Shown when card payments are on. */
+function StripeCards() {
+  const [cards, setCards] = useState<SavedCard[] | null>(null);
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const load = () =>
+    listCards()
+      .then(setCards)
+      .catch((e) => {
+        setCards([]);
+        setMsg(e instanceof Error ? e.message : 'Could not load your cards.');
+      });
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const add = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      setSecret(await cardSetupSecret());
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not add a card.');
+    }
+    setBusy(false);
+  };
+
+  const remove = async (id: string) => {
+    setBusy(true);
+    setMsg('');
+    try {
+      await removeCard(id);
+      setCards((c) => (c ?? []).filter((x) => x.id !== id));
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not remove that card.');
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <div className="between" style={{ marginBottom: 10 }}>
+        <h2 className="h-card">Cards</h2>
+        {!secret && (
+          <button className="btn-text" style={{ padding: '8px 0', fontSize: 14, fontWeight: 700 }} disabled={busy} onClick={add}>
+            Add card
+          </button>
+        )}
+      </div>
+      {cards === null && <p className="muted" style={{ margin: '6px 0', fontSize: 14 }}>Loading…</p>}
+      {cards?.length === 0 && !secret && <p className="muted" style={{ margin: '6px 0', fontSize: 14 }}>No saved cards yet.</p>}
+      {cards?.map((c) => (
+        <div key={c.id} className="row" style={{ padding: '12px 0', borderTop: '1px solid var(--hair)' }}>
+          <span style={{ width: 42, height: 28, borderRadius: 6, background: 'var(--ink)', flex: '0 0 auto' }} />
+          <div style={{ flex: '1 1 140px' }}>
+            <div style={{ fontWeight: 700, fontSize: 15, textTransform: 'capitalize' }}>{c.brand} •••• {c.last4}</div>
+            {c.exp && <div className="muted" style={{ fontSize: 13 }}>Expires {c.exp}</div>}
+          </div>
+          <button className="btn-text" style={{ padding: 8, fontSize: 14, color: 'var(--danger)' }} disabled={busy} onClick={() => remove(c.id)}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {secret && (
+        <div style={{ borderTop: '1px solid var(--hair)', paddingTop: 14 }}>
+          <StripeForm
+            clientSecret={secret}
+            kind="setup"
+            cta="Save card"
+            onDone={() => {
+              setSecret('');
+              setMsg('Card saved.');
+              void load();
+            }}
+            onCancel={() => setSecret('')}
+          />
+        </div>
+      )}
+      <div className="ok-msg" style={{ marginTop: 8 }}>{msg}</div>
     </div>
   );
 }
