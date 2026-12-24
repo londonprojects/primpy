@@ -105,6 +105,8 @@ export interface Appointment {
   paymentMethod: PaymentMethod;
   /** Amount already paid online. */
   amountPaid: number;
+  /** Stripe PaymentIntent for a booking paid on Primpy (deposit / full). Cancel these through the server. */
+  paymentIntentId?: string;
   notes?: string;
   createdAt?: string;
 }

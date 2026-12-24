@@ -88,4 +88,11 @@ export const PAGE_SEO: Record<string, PageSeo> = {
   },
 };
 
+/** Unknown URLs: the Worker serves this with a 404 status, and NotFoundPage shows the same copy. */
+export const NOT_FOUND = {
+  title: 'Page not found — Primpy',
+  h1: 'Bad hair day? This page doesn’t exist',
+  intro: 'The link may be old or have a typo in it. Let’s get you back to looking fabulous.',
+};
+
 export const INDEXABLE_PATHS = Object.keys(PAGE_SEO);

@@ -116,6 +116,7 @@ function mapAppointment(id: string, d: Record<string, unknown>): Appointment {
     price: typeof d.price === 'number' ? d.price : Number(d.price) || 0,
     paymentMethod: method === 'deposit' || method === 'full' ? method : 'venue',
     amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : 0,
+    paymentIntentId: typeof d.paymentIntentId === 'string' && d.paymentIntentId ? d.paymentIntentId : undefined,
     notes: typeof d.notes === 'string' && d.notes ? d.notes : undefined,
     createdAt: typeof d.createdAt === 'string' ? d.createdAt : undefined,
   };

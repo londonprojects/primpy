@@ -1561,3 +1561,589 @@ export const primpy_sendLastMinuteSlot = onCall({ region: 'europe-west2' }, asyn
   }
 })
 /* ---------- end APP ---------- */
+
+/* ---------- PAYMENTS: Primpy card payments (Stripe TEST mode only) — rules in payments.js ----------
+ * Off unless PRIMPY_PAYMENTS_ENABLED=true (functions/.env). Secrets (set "none" while switched off):
+ *   firebase functions:secrets:set PRIMPY_STRIPE_SECRET_KEY --project currentlyremote-snip      (sk_test_… only)
+ *   firebase functions:secrets:set PRIMPY_STRIPE_WEBHOOK_SECRET --project currentlyremote-snip  (whsec_…)
+ * Server-only collections (no client rules needed; the catch-all denies them):
+ *   primpyPayments/{paymentIntentId}  ledger: who/what/how much, booking id, captured/refunded, cancellation, payout
+ *   primpyStripeCustomers/{uid}       the customer's Stripe customer id (saved cards)
+ *   primpyConnectAccounts/{venueId}   the venue's Primpy Stripe Express account (payouts)
+ *   primpyStripeEvents/{eventId}      webhook idempotency
+ */
+import Stripe from 'stripe'
+import { onSchedule as paymentsOnSchedule } from 'firebase-functions/v2/scheduler'
+import { onDocumentUpdated as paymentsOnUpdated } from 'firebase-functions/v2/firestore'
+import {
+  APP_TAG,
+  ATTEMPT_RE,
+  CURRENCY,
+  PI_RE,
+  PM_RE,
+  PaymentError,
+  amountDue,
+  assertTestKey,
+  cardView,
+  checkIntent,
+  paymentIntentParams,
+  paymentsEnabled,
+  payoutDecision,
+  refundDecision,
+  refundedFields,
+  toMajor,
+  toMinor,
+  webhookAction,
+} from './payments.js'
+import { createExpressAccount, createHostTransfer, createOnboardingLink } from './vendor/londonprojects-payments.js'
+
+const STRIPE_SECRET_KEY = defineSecret('PRIMPY_STRIPE_SECRET_KEY')
+const STRIPE_WEBHOOK_SECRET = defineSecret('PRIMPY_STRIPE_WEBHOOK_SECRET')
+const PAYMENTS = 'primpyPayments'
+const STRIPE_CUSTOMERS = 'primpyStripeCustomers'
+const CONNECT_ACCOUNTS = 'primpyConnectAccounts'
+const STRIPE_EVENTS = 'primpyStripeEvents'
+const payOpts = { region: 'europe-west2', secrets: [STRIPE_SECRET_KEY] }
+const stripeIdOf = (v) => (typeof v === 'string' ? v : v?.id ?? null)
+const safeId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('/')
+
+let stripeCache = { key: '', client: null }
+/** Stripe client, or a refusal while the feature is off / the key isn't a test key. */
+function stripeApi() {
+  if (!paymentsEnabled()) throw new PaymentError('failed-precondition', 'Online payments are switched off.')
+  const key = assertTestKey(STRIPE_SECRET_KEY.value())
+  if (stripeCache.key !== key) {
+    // The emulator uses fetch so it can go through a local HTTPS proxy (see rules-test/payments.emulator.test.mjs).
+    const httpClient = process.env.FUNCTIONS_EMULATOR === 'true' ? Stripe.createFetchHttpClient() : undefined
+    stripeCache = { key, client: new Stripe(key, { maxNetworkRetries: 2, appInfo: { name: 'primpy-functions' }, ...(httpClient ? { httpClient } : {}) }) }
+  }
+  return stripeCache.client
+}
+
+/** HttpsError for the browser. Card declines carry Stripe's own (customer-safe) message. */
+function asPayHttps(e, what) {
+  if (e instanceof HttpsError) return e
+  if (e instanceof PaymentError || e instanceof BookingError) return new HttpsError(e.code, e.message)
+  if (e?.type === 'StripeCardError') return new HttpsError('failed-precondition', e.message || 'Your card was declined.')
+  console.error(`[primpy] payments ${what} failed`, { type: e?.type, code: e?.code, message: e?.message })
+  return new HttpsError('unavailable', 'Payments are unavailable right now. Please try again shortly.')
+}
+
+/** One Stripe customer per Primpy user (idempotent, so a double click can't make two). */
+async function stripeCustomer(stripe, uid, { create = true } = {}) {
+  const ref = db.doc(`${STRIPE_CUSTOMERS}/${uid}`)
+  const snap = await ref.get()
+  if (snap.exists && snap.get('customerId')) return snap.get('customerId')
+  if (!create) return null
+  let email
+  try { email = (await getAuth().getUser(uid)).email || undefined } catch { /* no email */ }
+  const c = await stripe.customers.create({ email, metadata: { app: APP_TAG, uid } }, { idempotencyKey: `primpy-customer-${uid}` })
+  await ref.set({ customerId: c.id, createdAt: FieldValue.serverTimestamp() }, { merge: true })
+  return c.id
+}
+
+async function bookableVenue(venueId, uid) {
+  if (!safeId(venueId)) throw new BookingError('invalid-argument', 'Venue missing.')
+  if (venueId === uid) throw new BookingError('failed-precondition', 'You can’t book your own venue.')
+  const snap = await db.doc(`users/${venueId}`).get()
+  const venue = snap.data()
+  if (!snap.exists || !['barber', 'admin'].includes(venue.role)) throw new BookingError('failed-precondition', 'Venue not found.')
+  return venue
+}
+
+/**
+ * Step 1 of a card booking: price it on the server and hold the card.
+ * { venueId, treatmentIds, date, time, notes?, method: 'deposit'|'full', attemptId, paymentMethodId?, saveCard? }
+ * → { paymentIntentId, clientSecret, amount, price }
+ */
+export const primpy_startBookingPayment = onCall(payOpts, async (req) => {
+  const uid = signedInCustomer(req)
+  const d = req.data ?? {}
+  try {
+    const stripe = stripeApi()
+    checkSlot(d.date, d.time)
+    if (typeof d.attemptId !== 'string' || !ATTEMPT_RE.test(d.attemptId)) throw new PaymentError('invalid-argument', 'Missing checkout id.')
+    const venue = await bookableVenue(d.venueId, uid)
+    const items = resolveTreatments(venue, d.treatmentIds)
+    const priceMinor = toMinor(items.price)
+    const amountMinor = amountDue(d.method, priceMinor, venue)
+    // Early, unlocked look so nobody is asked to pay for a slot that has visibly gone. The real
+    // check is inside the venue-day lock when the booking is written (finalizePayment).
+    const sameDay = await db.collection('appointments').where('barberId', '==', d.venueId).where('date', '==', d.date).get()
+    if (clashes(busyRanges(sameDay.docs.map((s) => ({ id: s.id, data: s.data() })), null, venueBlockedRanges(venue, d.date)), d.time, items.duration)) {
+      throw new BookingError('already-exists', TAKEN)
+    }
+    const customerId = await stripeCustomer(stripe, uid)
+    let paymentMethodId = null
+    if (d.paymentMethodId != null) {
+      if (typeof d.paymentMethodId !== 'string' || !PM_RE.test(d.paymentMethodId)) throw new PaymentError('invalid-argument', 'Card not found.')
+      const pm = await stripe.paymentMethods.retrieve(d.paymentMethodId)
+      if (stripeIdOf(pm.customer) !== customerId) throw new PaymentError('permission-denied', 'Card not found.')
+      paymentMethodId = pm.id
+    }
+    const pi = await stripe.paymentIntents.create(
+      paymentIntentParams({
+        amountMinor, priceMinor, method: d.method, uid, venueId: d.venueId,
+        venueName: venue.shopName || venue.displayName, treatmentIds: items.serviceIds,
+        date: d.date, time: d.time, customerId, paymentMethodId, saveCard: d.saveCard === true,
+      }),
+      { idempotencyKey: `primpy-pi-${uid}-${d.attemptId}` },
+    )
+    await db.doc(`${PAYMENTS}/${pi.id}`).set({
+      app: APP_TAG, uid, venueId: d.venueId, method: d.method, amountMinor, priceMinor, currency: CURRENCY,
+      treatmentIds: items.serviceIds, date: d.date, time: d.time,
+      notes: typeof d.notes === 'string' ? d.notes.slice(0, 1000) : '',
+      status: 'created', payoutStatus: 'none', capturedMinor: 0, refundedMinor: 0,
+      createdAt: FieldValue.serverTimestamp(),
+    }, { merge: true })
+    return { paymentIntentId: pi.id, clientSecret: pi.client_secret, amount: toMajor(amountMinor), price: items.price }
+  } catch (e) {
+    throw asPayHttps(e, 'start')
+  }
+})
+
+/** Give the money back when the booking can't be made: drop the hold, or refund if it was taken. */
+async function releasePayment(stripe, pi, ledgerRef, reason) {
+  if (pi.status === 'requires_capture' || pi.status === 'requires_payment_method' || pi.status === 'requires_confirmation' || pi.status === 'requires_action') {
+    await stripe.paymentIntents.cancel(pi.id, {}, { idempotencyKey: `primpy-cancel-${pi.id}` }).catch((e) => console.warn(`[primpy] cancel ${pi.id} failed`, e?.message))
+  } else if (pi.status === 'succeeded') {
+    await stripe.refunds.create({ payment_intent: pi.id, metadata: { app: APP_TAG, reason: 'booking_not_made' } }, { idempotencyKey: `primpy-release-${pi.id}` })
+  }
+  await ledgerRef.set({ status: 'released', releaseReason: String(reason).slice(0, 200), releasedAt: FieldValue.serverTimestamp() }, { merge: true })
+}
+
+/** Record a captured payment on the ledger and the booking (idempotent; never undoes a refund). */
+async function markPaid(pi, apptId) {
+  const ledgerRef = db.doc(`${PAYMENTS}/${pi.id}`)
+  const apptRef = db.doc(`appointments/${apptId}`)
+  await db.runTransaction(async (tx) => {
+    const [l, a] = [await tx.get(ledgerRef), await tx.get(apptRef)]
+    if (l.get('capturedMinor') > 0) return
+    tx.update(ledgerRef, {
+      status: 'paid', capturedMinor: pi.amount_received, chargeId: stripeIdOf(pi.latest_charge),
+      payoutStatus: 'pending', paidAt: FieldValue.serverTimestamp(),
+    })
+    if (a.exists && ['authorized', undefined, null].includes(a.get('paymentStatus'))) {
+      tx.update(apptRef, { amountPaid: toMajor(pi.amount_received), paymentStatus: 'paid' })
+    }
+  })
+}
+
+/**
+ * Step 2 (from the browser after Stripe confirms, and from the webhook as a backstop if the tab
+ * closed): write the booking inside the venue-day lock, then capture. Idempotent per PaymentIntent.
+ */
+async function finalizePayment(stripe, piId, { uid = null } = {}) {
+  const ledgerRef = db.doc(`${PAYMENTS}/${piId}`)
+  const ledgerSnap = await ledgerRef.get()
+  if (!ledgerSnap.exists) throw new PaymentError('failed-precondition', 'Payment not found.')
+  const ledger = ledgerSnap.data()
+  let pi = await stripe.paymentIntents.retrieve(piId)
+  if (ledger.status === 'released') throw new PaymentError('failed-precondition', 'This payment was cancelled. Please book again.')
+  checkIntent(pi, ledger, { uid })
+
+  let apptId = ledger.apptId
+  if (!apptId) {
+    let venue
+    let items
+    try {
+      checkSlot(ledger.date, ledger.time)
+      venue = await bookableVenue(ledger.venueId, ledger.uid)
+      items = resolveTreatments(venue, ledger.treatmentIds)
+      if (toMinor(items.price) !== ledger.priceMinor) throw new PaymentError('failed-precondition', 'The venue changed its prices. Nothing was charged; please book again.')
+    } catch (e) {
+      if (e instanceof BookingError || e instanceof PaymentError) await releasePayment(stripe, pi, ledgerRef, e.message)
+      throw e
+    }
+    const ref = db.collection('appointments').doc()
+    try {
+      apptId = await db.runTransaction(async (tx) => {
+        const l = (await tx.get(ledgerRef)).data()
+        if (l.apptId) return l.apptId
+        const busy = await lockAndReadBusy(tx, ledger.venueId, ledger.date, null, venueBlockedRanges(venue, ledger.date))
+        if (clashes(busy, ledger.time, items.duration)) throw new BookingError('already-exists', `${TAKEN} Nothing was charged.`)
+        tx.create(ref, {
+          customerId: ledger.uid,
+          userId: ledger.uid,
+          barberId: ledger.venueId,
+          barberName: String(venue.shopName || venue.displayName || 'Venue').slice(0, 200),
+          ...items,
+          date: ledger.date,
+          time: ledger.time,
+          notes: ledger.notes || '',
+          status: 'scheduled',
+          paymentMethod: ledger.method,
+          amountPaid: toMajor(ledger.amountMinor),
+          paymentIntentId: piId,
+          paymentStatus: pi.status === 'succeeded' ? 'paid' : 'authorized',
+          createdAt: new Date().toISOString(),
+          source: 'primpy-web',
+        })
+        tx.update(ledgerRef, { apptId: ref.id, status: 'booked', bookedAt: FieldValue.serverTimestamp() })
+        return ref.id
+      })
+    } catch (e) {
+      if (e instanceof BookingError) await releasePayment(stripe, pi, ledgerRef, e.message)
+      throw e
+    }
+  }
+
+  if (pi.status === 'requires_capture') {
+    try {
+      pi = await stripe.paymentIntents.capture(piId, {}, { idempotencyKey: `primpy-capture-${piId}` })
+    } catch (e) {
+      pi = await stripe.paymentIntents.retrieve(piId)
+      if (pi.status !== 'succeeded') {
+        // The hold could not be taken (expired or cancelled): the booking must not stand unpaid.
+        console.warn(`[primpy] capture failed for ${piId}`, e?.message)
+        await db.doc(`appointments/${apptId}`).update({ status: 'cancelled', paymentStatus: 'failed', amountPaid: 0 })
+        await ledgerRef.set({ status: 'capture_failed' }, { merge: true })
+        throw new PaymentError('failed-precondition', 'We couldn’t take your payment, so the booking was cancelled. Please try again.')
+      }
+    }
+  }
+  if (pi.status === 'succeeded') await markPaid(pi, apptId)
+  return apptId
+}
+
+/** { paymentIntentId } → { id } (the appointment id). */
+export const primpy_completeBookingPayment = onCall(payOpts, async (req) => {
+  const uid = signedInCustomer(req)
+  const piId = req.data?.paymentIntentId
+  try {
+    if (typeof piId !== 'string' || !PI_RE.test(piId)) throw new PaymentError('invalid-argument', 'Payment reference missing.')
+    return { id: await finalizePayment(stripeApi(), piId, { uid }) }
+  } catch (e) {
+    throw asPayHttps(e, 'complete')
+  }
+})
+
+/** Refund `refundMinor` of a booking's payment (idempotent per booking) and sync the totals. */
+async function refundBooking(stripe, piId, apptId, refundMinor, reason) {
+  if (refundMinor > 0) {
+    await stripe.refunds.create(
+      { payment_intent: piId, amount: refundMinor, metadata: { app: APP_TAG, appointmentId: apptId, reason } },
+      { idempotencyKey: `primpy-refund-${apptId}` },
+    )
+  }
+  await syncRefunds(stripe, piId)
+}
+
+/** Copy the charge's refunded total from Stripe onto the ledger and the booking. */
+async function syncRefunds(stripe, piId, knownRefundedMinor = null) {
+  const ledgerRef = db.doc(`${PAYMENTS}/${piId}`)
+  const snap = await ledgerRef.get()
+  if (!snap.exists) return
+  let refunded = knownRefundedMinor
+  if (refunded == null) {
+    const chargeId = snap.get('chargeId')
+    if (!chargeId) return
+    refunded = (await stripe.charges.retrieve(chargeId)).amount_refunded || 0
+  }
+  await db.runTransaction(async (tx) => {
+    // Every read before the first write.
+    const l = (await tx.get(ledgerRef)).data()
+    const apptRef = l.apptId ? db.doc(`appointments/${l.apptId}`) : null
+    const a = apptRef ? await tx.get(apptRef) : null
+    const next = Math.max(l.refundedMinor || 0, refunded)
+    tx.update(ledgerRef, { refundedMinor: next })
+    if (a?.exists && (l.capturedMinor || 0) > 0) tx.update(apptRef, refundedFields(l.capturedMinor, next))
+  })
+}
+
+/** Record who cancelled and what is refunded, once per booking (the first decision wins). */
+async function decideCancellation(appt, apptId, actor) {
+  const ledgerRef = db.doc(`${PAYMENTS}/${appt.paymentIntentId}`)
+  const venue = (await db.doc(`users/${appt.barberId}`).get()).data() || {}
+  return db.runTransaction(async (tx) => {
+    const l = await tx.get(ledgerRef)
+    if (!l.exists) return null
+    if (l.get('cancellation')) return { ...l.get('cancellation'), already: true }
+    const decision = refundDecision({ appt, venue, ledger: l.data(), actor })
+    const cancellation = {
+      actor, refundMinor: decision.refundMinor, reason: decision.reason, at: new Date().toISOString(),
+      // What the charge's refunded total should reach once this refund is through.
+      targetRefundedMinor: (l.get('refundedMinor') || 0) + decision.refundMinor,
+    }
+    tx.update(ledgerRef, { cancellation })
+    return cancellation
+  })
+}
+
+/**
+ * Customer cancels a Primpy booking. Paid bookings follow the venue's cancellation window:
+ * outside it everything is refunded; inside it the venue keeps what was paid.
+ * { appointmentId } → { refunded, reason }
+ */
+export const primpy_cancelBooking = onCall(payOpts, async (req) => {
+  const uid = signedInCustomer(req)
+  const id = req.data?.appointmentId
+  try {
+    if (!safeId(id)) throw new BookingError('invalid-argument', 'Booking missing.')
+    const ref = db.doc(`appointments/${id}`)
+    const snap = await ref.get()
+    const appt = snap.data()
+    if (!snap.exists || appt.customerId !== uid) throw new BookingError('permission-denied', 'Booking not found.')
+    if (appt.source !== 'primpy-web') throw new BookingError('failed-precondition', 'Change this booking in Snip.')
+    const paid = typeof appt.paymentIntentId === 'string' && Number(appt.amountPaid) > 0
+    // A paid booking already cancelled may be retried: its refund is idempotent (e.g. Stripe was down).
+    const retry = appt.status === 'cancelled' && paid
+    if (!retry && !['scheduled', 'confirmed', 'rescheduled'].includes(appt.status || 'scheduled')) throw new BookingError('failed-precondition', 'This booking can’t be cancelled.')
+    if (!paid) {
+      await ref.update({ status: 'cancelled', cancelledBy: 'customer' })
+      return { refunded: 0, reason: 'nothing_paid' }
+    }
+    const stripe = stripeApi()
+    const decision = await decideCancellation(appt, id, 'customer')
+    if (!retry) await ref.update({ status: 'cancelled', cancelledBy: 'customer' })
+    if (decision) await refundBooking(stripe, appt.paymentIntentId, id, decision.refundMinor, decision.reason)
+    return { refunded: toMajor(decision?.refundMinor || 0), reason: decision?.reason || 'nothing_paid' }
+  } catch (e) {
+    throw asPayHttps(e, 'cancel')
+  }
+})
+
+/**
+ * Backstop for paid bookings cancelled any other way (venue dashboard, Snip, an old web client):
+ * we can't tell who did it, so the customer gets everything back. primpy_cancelBooking records
+ * its decision first, so this does nothing for cancellations made through it.
+ */
+export const primpy_paymentsOnAppointmentUpdated = paymentsOnUpdated(
+  { document: 'appointments/{apptId}', region: 'europe-west2', secrets: [STRIPE_SECRET_KEY] },
+  async (event) => {
+    const before = event.data.before.data()
+    const after = event.data.after.data()
+    if (before.status === 'cancelled' || after.status !== 'cancelled') return
+    if (typeof after.paymentIntentId !== 'string' || !PI_RE.test(after.paymentIntentId) || !(Number(after.amountPaid) > 0)) return
+    if (!paymentsEnabled()) {
+      console.warn(`[primpy] paid booking ${event.params.apptId} cancelled while payments are off; refund it by hand in Stripe (test mode)`)
+      return
+    }
+    const decision = await decideCancellation(after, event.params.apptId, after.cancelledBy === 'customer' ? 'customer' : 'unknown')
+    if (!decision || decision.already) return
+    await refundBooking(stripeApi(), after.paymentIntentId, event.params.apptId, decision.refundMinor, decision.reason)
+  },
+)
+
+/** Stripe → Primpy. Point a TEST-mode webhook endpoint at this function's URL. */
+export const primpy_stripeWebhook = onRequest(
+  { region: 'europe-west2', secrets: [STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST').status(405).json({ error: 'POST only' })
+      return
+    }
+    if (!paymentsEnabled()) {
+      res.status(200).json({ received: true, ignored: 'payments off' })
+      return
+    }
+    let stripe
+    let event
+    try {
+      stripe = stripeApi()
+      const secret = String(STRIPE_WEBHOOK_SECRET.value() || '')
+      if (!secret.startsWith('whsec_')) throw new Error('webhook secret not set')
+      event = stripe.webhooks.constructEvent(req.rawBody, req.get('stripe-signature'), secret)
+    } catch (e) {
+      res.status(400).json({ error: 'Bad signature' })
+      return
+    }
+    if (event.livemode) {
+      res.status(200).json({ received: true, ignored: 'live mode event' })
+      return
+    }
+    const action = webhookAction(event)
+    if (action.kind === 'ignore' || !action.paymentIntentId) {
+      res.status(200).json({ received: true, ignored: action.reason || 'no payment intent' })
+      return
+    }
+    const eventRef = db.doc(`${STRIPE_EVENTS}/${event.id.replace(/\//g, '_')}`)
+    try {
+      await eventRef.create({ type: event.type, at: FieldValue.serverTimestamp() })
+    } catch (e) {
+      if (e?.code === 6) { // ALREADY_EXISTS: a replay
+        res.status(200).json({ received: true, duplicate: true })
+        return
+      }
+      throw e
+    }
+    try {
+      const ledgerRef = db.doc(`${PAYMENTS}/${action.paymentIntentId}`)
+      if (action.kind === 'finalize') {
+        await finalizePayment(stripe, action.paymentIntentId)
+      } else if (action.kind === 'failed') {
+        const l = await ledgerRef.get()
+        if (l.exists && !l.get('apptId') && l.get('status') !== 'released') await ledgerRef.update({ status: 'failed', stripeStatus: action.status || null })
+      } else if (action.kind === 'refunded') {
+        await syncRefunds(stripe, action.paymentIntentId, action.refundedMinor)
+      } else if (action.kind === 'dispute') {
+        const l = await ledgerRef.get()
+        if (l.exists) await ledgerRef.update({ disputed: action.open, disputeStatus: action.status || 'open' })
+      }
+      res.status(200).json({ received: true })
+    } catch (e) {
+      if (e instanceof PaymentError || e instanceof BookingError) {
+        // A business outcome (slot taken, payment released, not ours): handled, don't retry.
+        res.status(200).json({ received: true, outcome: e.code })
+        return
+      }
+      await eventRef.delete().catch(() => {})
+      console.error(`[primpy] stripe webhook ${event.type} failed`, e?.message)
+      res.status(500).json({ error: 'Handler failed' })
+    }
+  },
+)
+
+/**
+ * Hourly: pay each venue its share once a booking is over (or a late cancellation was kept),
+ * to its Primpy Stripe Express account. Without one, the amount waits as `awaiting_account`.
+ */
+export const primpy_paymentsPayoutSweep = paymentsOnSchedule(
+  { schedule: 'every 60 minutes', region: 'europe-west2', secrets: [STRIPE_SECRET_KEY] },
+  async () => {
+    if (!paymentsEnabled()) return
+    const stripe = stripeApi()
+    const snap = await db.collection(PAYMENTS).where('payoutStatus', 'in', ['pending', 'awaiting_account']).limit(200).get()
+    const accounts = new Map()
+    const accountFor = async (venueId) => {
+      if (accounts.has(venueId)) return accounts.get(venueId)
+      const doc = (await db.doc(`${CONNECT_ACCOUNTS}/${venueId}`).get()).data()
+      let ready = null
+      if (doc?.accountId) {
+        const acct = await stripe.accounts.retrieve(doc.accountId)
+        if (acct.capabilities?.transfers === 'active') ready = acct.id
+      }
+      accounts.set(venueId, ready)
+      return ready
+    }
+    let paid = 0
+    for (const s of snap.docs) {
+      const ledger = s.data()
+      try {
+        const appt = ledger.apptId ? (await db.doc(`appointments/${ledger.apptId}`).get()).data() : null
+        const d = payoutDecision({ appt, ledger })
+        if (d.why === 'refund_pending' && ledger.apptId) {
+          // A cancellation refund that didn't go through (same idempotency key and amount, so safe to retry).
+          await refundBooking(stripe, s.id, ledger.apptId, ledger.cancellation.refundMinor, ledger.cancellation.reason)
+          continue
+        }
+        if (!d.due) {
+          if (d.why === 'nothing_kept' || d.why === 'no_booking') await s.ref.update({ payoutStatus: 'none' })
+          continue
+        }
+        const destination = await accountFor(ledger.venueId)
+        if (!destination) {
+          await s.ref.update({ payoutStatus: 'awaiting_account', owedMinor: d.amountMinor })
+          continue
+        }
+        const t = await createHostTransfer(stripe, {
+          amountMinor: d.amountMinor, currency: CURRENCY, destination, bookingId: `primpy_${ledger.apptId}`,
+          sourceTransaction: ledger.chargeId || null, idempotencyKey: `primpy-payout-${ledger.apptId}`,
+          description: `Primpy booking ${ledger.apptId}`, metadata: { app: APP_TAG, appointmentId: ledger.apptId, venueId: ledger.venueId },
+        })
+        await s.ref.update({ payoutStatus: 'paid', owedMinor: 0, payout: { transferId: t.transferId, amountMinor: t.amountMinor, at: new Date().toISOString() } })
+        paid++
+      } catch (e) {
+        console.error(`[primpy] payout for ${s.id} failed`, e?.message)
+      }
+    }
+    if (snap.size) console.log(`[primpy] payout sweep: ${snap.size} checked, ${paid} paid`)
+  },
+)
+
+/**
+ * The venue's Primpy payouts account (Stripe Express), for card bookings paid on Primpy.
+ * Separate from its Spot Slots payee (primpy_venuePayouts), which keeps paying Spot Slots bookings.
+ *   { action: 'status' }    → { connected, detailsSubmitted, payoutsEnabled, transfersActive, owed, paidOut }
+ *   { action: 'setup' }     → { url }  Stripe-hosted onboarding (test mode)
+ *   { action: 'dashboard' } → { url }  Stripe Express dashboard
+ * Only for the caller's own venue (no admin override here).
+ */
+export const primpy_venueStripeConnect = onCall(payOpts, async (req) => {
+  const uid = signedInCustomer(req)
+  const action = typeof req.data?.action === 'string' ? req.data.action : 'status'
+  try {
+    if (!['status', 'setup', 'dashboard'].includes(action)) throw new PaymentError('invalid-argument', 'Unknown action.')
+    const venue = (await db.doc(`users/${uid}`).get()).data()
+    if (!venue || !['barber', 'admin'].includes(venue.role)) throw new PaymentError('permission-denied', 'Only venue accounts can set up payouts.')
+    const stripe = stripeApi()
+    const ref = db.doc(`${CONNECT_ACCOUNTS}/${uid}`)
+    let accountId = (await ref.get()).get('accountId') || null
+
+    if (action === 'setup') {
+      if (!accountId) {
+        let email
+        try { email = (await getAuth().getUser(uid)).email || undefined } catch { /* none */ }
+        // The platform helper takes no idempotency key; add one so a double click makes one account.
+        accountId = await createExpressAccount(
+          { accounts: { create: (p) => stripe.accounts.create(p, { idempotencyKey: `primpy-connect-${uid}` }) } },
+          { email, brand: APP_TAG, userId: uid },
+        )
+        await ref.set({ accountId, createdAt: FieldValue.serverTimestamp() }, { merge: true })
+      }
+      const back = `${SITE_URL}/business/payouts`
+      return { url: await createOnboardingLink(stripe, { accountId, returnUrl: `${back}?primpyStripe=done`, refreshUrl: `${back}?primpyStripe=expired` }) }
+    }
+    if (action === 'dashboard') {
+      if (!accountId) throw new PaymentError('failed-precondition', 'Set up payouts first.')
+      return { url: (await stripe.accounts.createLoginLink(accountId)).url }
+    }
+    const ledgers = await db.collection(PAYMENTS).where('venueId', '==', uid).get()
+    let owed = 0
+    let paidOut = 0
+    for (const l of ledgers.docs) {
+      const x = l.data()
+      if (x.payoutStatus === 'awaiting_account' || x.payoutStatus === 'pending') owed += x.owedMinor || 0
+      if (x.payoutStatus === 'paid') paidOut += x.payout?.amountMinor || 0
+    }
+    let view = { connected: false, detailsSubmitted: false, payoutsEnabled: false, transfersActive: false }
+    if (accountId) {
+      const a = await stripe.accounts.retrieve(accountId)
+      view = { connected: true, detailsSubmitted: !!a.details_submitted, payoutsEnabled: !!a.payouts_enabled, transfersActive: a.capabilities?.transfers === 'active' }
+      await ref.set({ ...view, checkedAt: FieldValue.serverTimestamp() }, { merge: true })
+    }
+    return { ...view, owed: toMajor(owed), paidOut: toMajor(paidOut) }
+  } catch (e) {
+    throw asPayHttps(e, `connect ${action}`)
+  }
+})
+
+/**
+ * The customer's saved cards (Stripe customer + SetupIntent).
+ *   { action: 'list' }                       → { cards: [{ id, brand, last4, exp }] }
+ *   { action: 'setup' }                      → { clientSecret }  confirm with Stripe.js to add a card
+ *   { action: 'remove', paymentMethodId }    → { removed: true }
+ */
+export const primpy_savedCards = onCall(payOpts, async (req) => {
+  const uid = signedInCustomer(req)
+  const action = typeof req.data?.action === 'string' ? req.data.action : 'list'
+  try {
+    const stripe = stripeApi()
+    if (action === 'list') {
+      const customer = await stripeCustomer(stripe, uid, { create: false })
+      if (!customer) return { cards: [] }
+      const list = await stripe.paymentMethods.list({ customer, type: 'card', limit: 20 })
+      return { cards: list.data.map(cardView) }
+    }
+    if (action === 'setup') {
+      const customer = await stripeCustomer(stripe, uid)
+      const si = await stripe.setupIntents.create({
+        customer, usage: 'on_session', automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, metadata: { app: APP_TAG, uid },
+      })
+      return { clientSecret: si.client_secret }
+    }
+    if (action === 'remove') {
+      const pmId = req.data?.paymentMethodId
+      if (typeof pmId !== 'string' || !PM_RE.test(pmId)) throw new PaymentError('invalid-argument', 'Card not found.')
+      const customer = await stripeCustomer(stripe, uid, { create: false })
+      const pm = await stripe.paymentMethods.retrieve(pmId)
+      if (!customer || stripeIdOf(pm.customer) !== customer) throw new PaymentError('permission-denied', 'Card not found.')
+      await stripe.paymentMethods.detach(pmId)
+      return { removed: true }
+    }
+    throw new PaymentError('invalid-argument', 'Unknown action.')
+  } catch (e) {
+    throw asPayHttps(e, `cards ${action}`)
+  }
+})
+/* ---------- end PAYMENTS ---------- */
