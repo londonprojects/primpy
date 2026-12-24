@@ -6,11 +6,13 @@
  *   description, and their H1, intro and links inside #root, so crawlers that don't run JavaScript
  *   (Ahrefs, AI crawlers) see real content and links. React's createRoot replaces that markup on load.
  * - generates /sitemap.xml from PAGE_SEO
+ * - URLs that are neither a file nor an app route (routes.js) get the not-found page with a real 404 status
  */
-import { ORIGIN, SITE_NAME, PAGE_SEO, INDEXABLE_PATHS, HOME_HERO, BUSINESS_SIGNUP, FOR_BUSINESS } from '../src/config/siteContent.ts';
+import { ORIGIN, SITE_NAME, PAGE_SEO, NOT_FOUND, INDEXABLE_PATHS, HOME_HERO, BUSINESS_SIGNUP, FOR_BUSINESS } from '../src/config/siteContent.ts';
 import { categories } from '../src/config/categories.ts';
 import { cities } from '../src/config/cities.ts';
 import { FOR_BUSINESS_STEPS, FOR_BUSINESS_FAQ } from '../src/config/forBusiness.ts';
+import { isAppRoute } from './routes.js';
 
 const CANONICAL_HOST = new URL(ORIGIN).hostname;
 const OUR_HOSTS = new Set([CANONICAL_HOST, `www.${CANONICAL_HOST}`]);
@@ -124,7 +126,7 @@ class InnerHtml {
   element(el) { el.setInnerContent(this.html, { html: true }); }
 }
 
-/** Pages and the sitemap. Everything else (assets, robots.txt, the SPA fallback for app routes) comes from ASSETS. */
+/** Pages, the sitemap and 404s. Other files (assets, robots.txt) come from ASSETS as they are. */
 export async function seoFetch(request, env) {
   const target = redirectTarget(request);
   if (target) return Response.redirect(target, 301);
@@ -136,22 +138,29 @@ export async function seoFetch(request, env) {
     });
   }
 
-  const res = await env.ASSETS.fetch(request);
+  // App routes are all index.html, which ASSETS serves at "/".
+  let res = await env.ASSETS.fetch(isAppRoute(url.pathname) ? new Request(new URL('/', url), request) : request);
+  const notFound = res.status === 404;
+  if (notFound) {
+    // React shows its NotFoundPage here. No request headers: a conditional one could turn the 404 into a 304.
+    res = await env.ASSETS.fetch(new Request(new URL('/', url), { method: request.method }));
+  }
   if (!(res.headers.get('content-type') || '').includes('text/html')) return res;
 
   const path = normalizePath(url.pathname);
-  const seo = PAGE_SEO[path];
+  const seo = notFound ? NOT_FOUND : PAGE_SEO[path];
   let rw = new HTMLRewriter().on('link[rel="canonical"]', new Remover());
   if (seo) {
     rw = rw
       .on('title', new TextSetter(seo.title))
-      .on('meta[name="description"]', new AttrSetter('content', seo.description))
       .on('div#root', new InnerHtml(shellHtml(path, seo)));
+    if (seo.description) rw = rw.on('meta[name="description"]', new AttrSetter('content', seo.description));
   }
-  rw = rw.on('head', new HeadAppender(`<link rel="canonical" href="${esc(ORIGIN + path)}" />`));
+  if (!notFound) rw = rw.on('head', new HeadAppender(`<link rel="canonical" href="${esc(ORIGIN + path)}" />`));
   const out = rw.transform(res);
   // The same index.html becomes different pages here, so don't let its ETag answer for them.
   const headers = new Headers(out.headers);
   headers.delete('etag');
+  if (notFound) return new Response(out.body, { status: 404, headers });
   return new Response(out.body, { status: out.status, statusText: out.statusText, headers });
 }

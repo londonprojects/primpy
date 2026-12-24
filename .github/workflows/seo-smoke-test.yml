@@ -45,6 +45,11 @@ jobs:
       - name: Crawl it like Ahrefs
         run: node scripts/seo-smoke-test.mjs --base http://127.0.0.1:8787 --wait 120
 
+      - name: Check that app routes are 200 and unknown URLs are 404
+        run: node --test worker/test/routes.test.mjs
+        env:
+          BASE_URL: http://127.0.0.1:8787
+
       - name: Show the wrangler dev log
         if: failure()
         run: tail -n 80 "$RUNNER_TEMP/wrangler-dev.log"

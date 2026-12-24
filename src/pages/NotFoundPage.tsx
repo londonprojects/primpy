@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import NotFoundArt from '../components/NotFoundArt';
+import { NOT_FOUND, PAGE_SEO } from '../config/siteContent';
 
 type Kind = 'venue' | 'booking' | 'page';
 
@@ -18,8 +20,8 @@ const COPY: Record<Kind, { sign: [string, string]; title: string; text: string; 
   },
   page: {
     sign: ['WRONG', 'TURN!'],
-    title: 'Bad hair day? This page doesn’t exist',
-    text: 'The link may be old or have a typo in it. Let’s get you back to looking fabulous.',
+    title: NOT_FOUND.h1,
+    text: NOT_FOUND.intro,
     primary: { label: 'Explore treatments', to: '/search' },
   },
 };
@@ -27,6 +29,13 @@ const COPY: Record<Kind, { sign: [string, string]; title: string; text: string; 
 export default function NotFoundPage({ kind = 'page' }: { kind?: Kind }) {
   const navigate = useNavigate();
   const c = COPY[kind];
+  // The Worker's 404 HTML already has this title, so set the default one on leaving rather than the previous one.
+  useEffect(() => {
+    document.title = NOT_FOUND.title;
+    return () => {
+      document.title = PAGE_SEO['/'].title;
+    };
+  }, []);
   return (
     <div className="wrap w560 nf" style={{ padding: 'clamp(48px,10vw,120px) var(--gutter) 64px', textAlign: 'center' }}>
       <NotFoundArt sign={c.sign} />
