@@ -5,6 +5,7 @@
  * - the public pages in PAGE_SEO (src/config/siteContent.ts) also get their own <title> and meta
  *   description, and their H1, intro and links inside #root, so crawlers that don't run JavaScript
  *   (Ahrefs, AI crawlers) see real content and links. React's createRoot replaces that markup on load.
+ * - 301s old /venue/ links to a listing its owner has claimed to the owner's venue page
  * - generates /sitemap.xml from PAGE_SEO
  * - URLs that are neither a file nor an app route (routes.js) get the not-found page with a real 404 status
  */
@@ -12,6 +13,7 @@ import { ORIGIN, SITE_NAME, PAGE_SEO, NOT_FOUND, INDEXABLE_PATHS, HOME_HERO, BUS
 import { categories } from '../src/config/categories.ts';
 import { cities } from '../src/config/cities.ts';
 import { FOR_BUSINESS_STEPS, FOR_BUSINESS_FAQ } from '../src/config/forBusiness.ts';
+import { claimedVenueRedirect } from './venueRedirect.js';
 import { isAppRoute } from './routes.js';
 
 const CANONICAL_HOST = new URL(ORIGIN).hostname;
@@ -137,6 +139,9 @@ export async function seoFetch(request, env) {
       headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' },
     });
   }
+
+  const moved = await claimedVenueRedirect(request, env, CANONICAL_HOST);
+  if (moved) return moved;
 
   // App routes are all index.html, which ASSETS serves at "/".
   let res = await env.ASSETS.fetch(isAppRoute(url.pathname) ? new Request(new URL('/', url), request) : request);

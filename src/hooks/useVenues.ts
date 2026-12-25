@@ -23,9 +23,14 @@ export function useVenues() {
   return { venues, loading, error, retry: () => load(true) };
 }
 
-/** `venue` is null once loaded and not found. */
+/**
+ * `venue` is null once loaded and not found. `movedTo` is its new id when `id` is an old link to a
+ * listing its owner has since claimed.
+ */
 export function useVenue(id: string | undefined) {
   const [venue, setVenue] = useState<Venue | null>(null);
+  // The id `venue` was loaded for: right after `id` changes, `venue` is still the previous one.
+  const [loadedId, setLoadedId] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,7 +40,11 @@ export function useVenue(id: string | undefined) {
     setLoading(true);
     setError(null);
     fetchVenue(id)
-      .then((v) => live && setVenue(v))
+      .then((v) => {
+        if (!live) return;
+        setVenue(v);
+        setLoadedId(id);
+      })
       .catch((e) => live && setError(e?.message ?? 'Could not load venue'))
       .finally(() => live && setLoading(false));
     return () => {
@@ -43,5 +52,6 @@ export function useVenue(id: string | undefined) {
     };
   }, [id]);
 
-  return { venue, loading, error };
+  const movedTo = venue && loadedId === id && venue.id !== id ? venue.id : null;
+  return { venue, loading, error, movedTo };
 }

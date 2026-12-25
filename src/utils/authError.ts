@@ -20,3 +20,15 @@ export function authErrorMessage(err: unknown): string {
       return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
   }
 }
+
+/**
+ * Same, for the "enter your password" step. Firebase won't say whether an email has an account
+ * (email enumeration protection), so a new user who lands there needs telling how to sign up.
+ */
+export function loginErrorMessage(err: unknown): string {
+  const code = (err as { code?: string })?.code ?? '';
+  const message = authErrorMessage(err);
+  return ['auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential'].includes(code)
+    ? `${message} New to Primpy? Choose “Create account” below.`
+    : message;
+}

@@ -175,7 +175,9 @@ Their pages show "Is this your business? Claim it" (`src/components/ClaimListing
 which stores a hashed one-time token on the listing and emails the claimant a `/claim/:id?token=…` link
 (valid 14 days; also shown to the admin) → the claimant logs in **with the same email** and
 `primpy_claimListedVenue` moves the listing (and its bookings) onto their own `users/{uid}` doc. The old
-doc is marked `listingStatus: 'claimed'`, `claimedBy: uid`, and `/venue/<old id>` follows it. The
+doc is marked `listingStatus: 'claimed'`, `claimedBy: uid`, and `/venue/<old id>` goes to the owner's page: the Worker
+answers with a 301 (it asks the `primpy_venueRedirect` function), and the app does the same if that lookup
+fails. The listing API refuses to write to a claimed listing (409 with `claimedVenueId`). The
 listing stays live throughout. (Status `preview` listings keep using the private preview link flow.)
 
 **Bulk import.** `scripts/import-venues.mjs` reads a CSV and calls the listing API one venue at a time:

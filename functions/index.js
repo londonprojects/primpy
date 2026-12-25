@@ -324,6 +324,14 @@ export const primpy_upsertVenueListing = onRequest(
       return
     }
 
+    // Its owner has claimed it: writing here would bring the old copy back (or hide it) and break
+    // links to it, and the owner manages their own page now.
+    const ownerVenueId = match ? movedVenueId(match.id, match.data) : null
+    if (ownerVenueId) {
+      res.status(409).json({ error: 'This venue has been claimed by its owner. Nothing was changed.', claimedVenueId: ownerVenueId })
+      return
+    }
+
     const { patch, changedFields, action } = buildListingPatch(input, match ? match.data : null)
     let previewToken = null
     let claimExpiresAt = null
@@ -819,7 +827,9 @@ import {
   buildRejection,
   claimLinkEmail,
   claimUrl,
+  claimedVenueRedirect,
   listedClaimState,
+  movedVenueId,
   parseClaimInput,
   parseReviewInput,
   reviewState,
@@ -882,6 +892,24 @@ async function emitClaimAlert(alertFields, { dedupeId = null } = {}) {
   }
   return { emitted: true, alert }
 }
+
+/**
+ * GET ?id=<venueId> → { movedTo: "<owner's venue id>" | null }. The site's Worker (worker/venueRedirect.js) uses it to
+ * 301 old links to a claimed listing. Public, and returns only the id of a public page.
+ */
+export const primpy_venueRedirect = onRequest({ region: 'europe-west2', maxInstances: 5 }, async (req, res) => {
+  if (req.method !== 'GET') {
+    res.set('Allow', 'GET')
+    res.status(405).json({ error: 'Method not allowed. Use GET.' })
+    return
+  }
+  const movedTo = await claimedVenueRedirect(req.query.id, async (id) => {
+    const snap = await db.doc(`users/${id}`).get()
+    return snap.exists ? snap.data() : null
+  })
+  res.set('Cache-Control', 'public, max-age=300')
+  res.json({ movedTo })
+})
 
 /** Record a safe telemetry event whenever a claim request doc is saved to Firestore. */
 export const primpy_onClaimRequestCreated = onDocumentCreated(

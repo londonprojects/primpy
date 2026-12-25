@@ -11,6 +11,8 @@ export interface AuthOptions {
   startAt?: 'email' | 'password';
   /** 'signup': word the email step for new users and go straight to account details. */
   intent?: 'login' | 'signup';
+  /** Replaces the modal's "Create account" form, e.g. on a page with its own. Gets the typed email. */
+  onCreateAccount?: (email: string) => void;
 }
 
 interface UiValue {

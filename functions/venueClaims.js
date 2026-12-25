@@ -163,6 +163,38 @@ export function buildListingClaimedPatch(uid, nowIso) {
   }
 }
 
+/**
+ * The venue id this listing moved to when its owner claimed it, or null. `claimedBy` is only set
+ * once a claim completes, never by a request or its approval. Same rules as src/utils/venueMove.ts.
+ */
+export function movedVenueId(id, doc) {
+  const to = doc?.claimedBy
+  return typeof to === 'string' && to && to !== id ? to : null
+}
+
+const MAX_HOPS = 2
+
+/**
+ * Where an old link to a claimed listing should go: the owner's venue id, or null. Null for
+ * anything else (unknown, unclaimed, preview, or an owner page that isn't public), so an answer
+ * never says whether a private listing exists.
+ */
+export async function claimedVenueRedirect(id, read) {
+  if (typeof id !== 'string' || !ID_RE.test(id)) return null
+  let at = id
+  for (let hop = 0; ; hop++) {
+    const doc = await read(at)
+    const to = movedVenueId(at, doc)
+    if (!to) {
+      const isPublic =
+        ['barber', 'admin'].includes(doc?.role) && !['preview', 'claimed', 'unlisted'].includes(doc.listingStatus)
+      return isPublic && at !== id ? at : null
+    }
+    if (hop >= MAX_HOPS || !ID_RE.test(to)) return null
+    at = to
+  }
+}
+
 export const OWNER_CLAIM_FIELDS = ['ownerClaimTokenHash', 'ownerClaimExpiresAt', 'ownerClaimRequestId', 'ownerClaimSupportRef']
 
 /** Email to the claimant with their link (includes supportRef for tracking). */
