@@ -10,6 +10,7 @@ import { appointmentTreatmentIds, bookingRef, bookUrl, displayStatus, isUpcoming
 import { dayParts, money } from '../utils/format';
 import { appointmentIcs, download, receiptText } from '../utils/files';
 import NotFoundPage from './NotFoundPage';
+import { isSpotSlotsBooking } from '../utils/spotSlotsBooking';
 
 export default function BookingDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -116,7 +117,11 @@ export default function BookingDetailPage() {
             <div style={{ fontWeight: 700, marginBottom: 6 }}>Your notes</div>
             <div className="muted" style={{ fontSize: 15 }}>{a.notes || 'No notes added'}</div>
           </div>
-          {up ? (
+          {up && isSpotSlotsBooking(a) ? (
+            <div className="muted" style={{ fontSize: 14 }}>
+              Booked through Spot Slots, so it can’t be changed or cancelled here. Contact the venue.
+            </div>
+          ) : up ? (
             <>
               <div className="row" style={{ gap: 8 }}>
                 <button className="btn btn-ink h50 btn-bold" style={{ flex: '1 1 140px', fontSize: 15 }} onClick={() => navigate(bookUrl(a.barberId, { t: appointmentTreatmentIds(a, venue ?? undefined), d: a.date, r: a.id }))}>

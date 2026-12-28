@@ -9,6 +9,7 @@ import type { Appointment, Venue } from '../types';
 import { Empty, ErrorCard, LoginGate, Segmented, Spinner } from '../components/ui';
 import { appointmentTreatmentIds, bookUrl, displayStatus, isUpcoming, STATUS_STYLE } from '../utils/booking';
 import { dayParts, daysFromToday, money, relDays } from '../utils/format';
+import { isSpotSlotsBooking } from '../utils/spotSlotsBooking';
 
 export default function AppointmentsPage() {
   const { user, loading: authLoading } = useAuth();
@@ -91,15 +92,19 @@ function NextUp({ a, venue, onResched, onCancel }: { a: Appointment; venue?: Ven
           {venue ? ` · ${venue.area}` : ''}
         </div>
         <div className="row" style={{ gap: 8, marginTop: 'auto', paddingTop: 20 }}>
-          <button className="btn btn-sm h44 btn-bold" onClick={onResched}>
-            Reschedule
-          </button>
+          {!isSpotSlotsBooking(a) && (
+            <button className="btn btn-sm h44 btn-bold" onClick={onResched}>
+              Reschedule
+            </button>
+          )}
           <button className="btn btn-sm h44" style={{ border: '1px solid #3a4644', background: 'transparent', color: '#fff' }} onClick={() => navigate(`/booking/${a.id}`)}>
             Details
           </button>
-          <button className="btn btn-sm h44" style={{ background: 'none', color: '#f3a99b', padding: '0 10px' }} onClick={onCancel}>
-            Cancel
-          </button>
+          {!isSpotSlotsBooking(a) && (
+            <button className="btn btn-sm h44" style={{ background: 'none', color: '#f3a99b', padding: '0 10px' }} onClick={onCancel}>
+              Cancel
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -136,7 +141,7 @@ function Ticket({ a, canReview, onResched, onCancel }: { a: Appointment; canRevi
         <button className="btn btn-outline btn-sm h42" onClick={() => navigate(up ? `/booking/${a.id}` : `/venue/${a.barberId}`)}>
           {up ? 'Details' : 'Book again'}
         </button>
-        {up && (
+        {up && !isSpotSlotsBooking(a) && (
           <>
             <button className="btn btn-outline btn-sm h42" onClick={onResched}>
               Reschedule

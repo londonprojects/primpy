@@ -24,7 +24,7 @@ export default function BookingPage() {
   const params = readBookingParams(sp);
   const today = todayISO();
   const dayOffset = params.d ? daysFromToday(params.d) : 0;
-  const date = dayOffset >= 0 && dayOffset < BOOKING_WINDOW_DAYS ? params.d! : today;
+  const date = params.d && dayOffset >= 0 && dayOffset < BOOKING_WINDOW_DAYS ? params.d : today;
   const time = params.time && SLOTS.includes(params.time) ? params.time : null;
   const resched = params.r ? bookings.find((b) => b.id === params.r) : undefined;
 
