@@ -1,4 +1,5 @@
 import type { Appointment } from '../types';
+import { isSpotSlotsBooking } from './spotSlotsBooking.ts'; // extension: the node test loads this file
 
 /**
  * What deleting an account has to cancel. A card-paid Primpy booking must go through
@@ -14,10 +15,12 @@ function holdsCardMoney(b: Appointment, today: string): boolean {
   return ['scheduled', 'confirmed', 'rescheduled'].includes(b.status);
 }
 
-export function planDeletion(bookings: Appointment[], today: string): { paid: Appointment[]; other: Appointment[] } {
+/** `external` stays as it is: deleting the account can't cancel or refund a Spot Slots booking. */
+export function planDeletion(bookings: Appointment[], today: string): { paid: Appointment[]; other: Appointment[]; external: Appointment[] } {
+  const upcoming = bookings.filter((b) => b.status === 'scheduled' && b.date >= today);
   const paid = bookings.filter((b) => holdsCardMoney(b, today));
-  const other = bookings.filter((b) => b.status === 'scheduled' && b.date >= today && !paid.includes(b));
-  return { paid, other };
+  const other = upcoming.filter((b) => !isSpotSlotsBooking(b) && !paid.includes(b));
+  return { paid, other, external: upcoming.filter(isSpotSlotsBooking) };
 }
 
 export class RefundFailed extends Error {

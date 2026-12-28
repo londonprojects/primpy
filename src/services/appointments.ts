@@ -13,6 +13,7 @@ import { db, functions } from '../firebase';
 import type { Appointment, PaymentMethod } from '../types';
 import { SLOTS } from '../config/slots';
 import { timeToMin } from '../utils/format';
+import { bookingStatus } from '../utils/spotSlotsBooking';
 
 const COLLECTION = 'appointments';
 
@@ -112,7 +113,7 @@ function mapAppointment(id: string, d: Record<string, unknown>): Appointment {
     date: String(d.date ?? ''),
     time: String(d.time ?? ''),
     duration: typeof d.duration === 'number' ? d.duration : undefined,
-    status: (d.status as Appointment['status']) ?? 'scheduled',
+    status: bookingStatus(d),
     price: typeof d.price === 'number' ? d.price : Number(d.price) || 0,
     paymentMethod: method === 'deposit' || method === 'full' ? method : 'venue',
     amountPaid: typeof d.amountPaid === 'number' ? d.amountPaid : 0,
