@@ -4,9 +4,14 @@ import { deleteMyReviews } from '../services/reviews';
 import { deletePushData } from '../pwa/push'; // APP agent
 import { useAuth } from '../context/AuthContext';
 import { useUserData } from '../context/UserDataContext';
-import { cancelAppointment } from '../services/appointments';
+import { cancelAppointment, fetchMyAppointments } from '../services/appointments';
+import { cancelPaidBooking } from '../services/payments';
+import { fetchVenue } from '../services/venues';
+import { freeCancelHours } from '../components/TrustStrip';
 import { BackLink, LoginGate, Spinner, ToggleRow } from '../components/ui';
-import { isUpcoming } from '../utils/booking';
+import { cancelPaidBookings, planDeletion, RefundFailed } from '../utils/accountDeletion';
+import { dayParts, money, msUntil, todayISO } from '../utils/format';
+import type { Appointment } from '../types';
 import { download } from '../utils/files';
 import { authErrorMessage } from '../utils/authError';
 
@@ -15,14 +20,41 @@ const TOGGLES: ['personal' | 'analytics', string, string][] = [
   ['analytics', 'Product analytics', 'Help improve Primpy with anonymous usage data'],
 ];
 
+/** What happens to the money on one card-paid booking if the account is deleted now. */
+interface Refund {
+  booking: Appointment;
+  hours: number;
+  late: boolean;
+}
+
+const describe = (b: Appointment) => {
+  const d = dayParts(b.date);
+  return `${b.serviceName} at ${b.barberName} on ${d.dow} ${d.dnum} ${d.mon}, ${b.time}`;
+};
+
+async function checkRefunds(userId: string): Promise<Refund[]> {
+  const { paid } = planDeletion(await fetchMyAppointments(userId), todayISO());
+  return Promise.all(
+    paid
+      .filter((b) => b.status !== 'cancelled')
+      .map(async (booking) => {
+        // The venue's own free-cancellation window; the server applies the same rule.
+        const hours = freeCancelHours(await fetchVenue(booking.barberId));
+        return { booking, hours, late: msUntil(booking.date, booking.time) < hours * 3600000 };
+      }),
+  );
+}
+
 export default function PrivacyPage() {
   const { user, loading, deleteAccount } = useAuth();
-  const { extras, updateExtras, bookings } = useUserData();
+  const { extras, updateExtras, bookings, reloadBookings } = useUserData();
   const navigate = useNavigate();
   const [msg, setMsg] = useState('');
   const [delOpen, setDelOpen] = useState(false);
   const [delErr, setDelErr] = useState('');
   const [busy, setBusy] = useState(false);
+  /** null until the open dialog has checked for card-paid bookings. */
+  const [refunds, setRefunds] = useState<Refund[] | null>(null);
 
   if (loading) return <Spinner />;
   if (!user)
@@ -38,21 +70,39 @@ export default function PrivacyPage() {
     setMsg('Your data has been downloaded as a file.');
   };
 
+  const openDelete = () => {
+    setDelOpen(true);
+    setDelErr('');
+    setRefunds(null);
+    checkRefunds(user.id)
+      .then(setRefunds)
+      .catch(() => setDelErr('We couldn’t check your bookings, so nothing has been deleted. Close this and try again.'));
+  };
+
   const confirmDelete = async () => {
     setBusy(true);
     setDelErr('');
     try {
       await deleteAccount(async () => {
+        // Read again now: the list loaded earlier may be stale.
+        const { paid, other } = planDeletion(await fetchMyAppointments(user.id), todayISO());
+        await cancelPaidBookings(paid, cancelPaidBooking);
         await Promise.all([
-          ...bookings.filter(isUpcoming).map((b) => cancelAppointment(b.id)),
+          ...other.map((b) => cancelAppointment(b.id)),
           deleteMyReviews(user.id), // REVIEWS agent
           deletePushData(user.id), // APP agent: device tokens + offers opt-in
         ]);
       });
       navigate('/');
     } catch (e) {
+      reloadBookings();
       const code = (e as { code?: string }).code;
-      setDelErr(code === 'auth/requires-recent-login' ? 'For security, log out and back in, then try again.' : authErrorMessage(e));
+      if (e instanceof RefundFailed) {
+        const already = e.done ? ` ${e.done === 1 ? '1 other paid booking was' : `${e.done} other paid bookings were`} already cancelled.` : '';
+        setDelErr(`We couldn’t complete the cancellation and refund for ${describe(e.booking)}, so your account hasn’t been deleted. Please try again later.${already}`);
+      } else {
+        setDelErr(code === 'auth/requires-recent-login' ? 'For security, log out and back in, then try again.' : authErrorMessage(e));
+      }
       setBusy(false);
     }
   };
@@ -95,7 +145,7 @@ export default function PrivacyPage() {
             Removes your profile, saved venues and reviews. Bookings in Snip are anonymised.
           </div>
         </div>
-        <button className="btn btn-danger btn-sm h46" onClick={() => setDelOpen(true)}>
+        <button className="btn btn-danger btn-sm h46" onClick={openDelete}>
           Delete account
         </button>
       </div>
@@ -107,13 +157,20 @@ export default function PrivacyPage() {
             <p className="muted" style={{ fontSize: 15, lineHeight: 1.5, margin: 0 }}>
               This can't be undone. Upcoming bookings will be cancelled and any gift card balance will be lost.
             </p>
+            {refunds?.map(({ booking, hours, late }) => (
+              <div key={booking.id} className={late ? 'banner-amber' : 'banner-teal'} style={{ marginTop: 12, padding: '12px 14px', lineHeight: 1.45 }}>
+                {late
+                  ? `The ${money(booking.amountPaid)} you paid for ${describe(booking)} won’t be refunded: it’s less than ${hours} hours away.`
+                  : `Your ${money(booking.amountPaid)} for ${describe(booking)} will be refunded to your card.`}
+              </div>
+            ))}
             {delErr && <div className="err">{delErr}</div>}
             <div style={{ display: 'flex', gap: 8, marginTop: 22 }}>
               <button className="btn btn-outline h52 btn-bold" style={{ flex: 1, fontSize: 15 }} onClick={() => setDelOpen(false)}>
                 Keep account
               </button>
-              <button className="btn btn-danger h52" style={{ flex: 1, fontSize: 15 }} disabled={busy} onClick={confirmDelete}>
-                {busy ? 'Deleting…' : 'Delete'}
+              <button className="btn btn-danger h52" style={{ flex: 1, fontSize: 15 }} disabled={busy || !refunds} onClick={confirmDelete}>
+                {busy ? 'Deleting…' : !refunds && !delErr ? 'Checking…' : 'Delete'}
               </button>
             </div>
           </div>

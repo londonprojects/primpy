@@ -107,6 +107,10 @@ export interface Appointment {
   amountPaid: number;
   /** Stripe PaymentIntent for a booking paid on Primpy (deposit / full). Cancel these through the server. */
   paymentIntentId?: string;
+  /** Who cancelled, when the server records it ('customer' from primpy_cancelBooking). */
+  cancelledBy?: string;
+  /** Which app or server wrote the booking, e.g. 'primpy-web'. */
+  source?: string;
   notes?: string;
   createdAt?: string;
 }
