@@ -9,6 +9,7 @@
  * Sent flags: appointments/{id}.remindersSent = { day?: '<date>T<time>', hour?: '<date>T<time>' } — the value is
  *         the slot the reminder was for, so a rescheduled booking gets reminded again for its new time.
  */
+import { LOYALTY } from './loyaltyConfig.js'
 import { londonNow } from './booking.js'
 
 const TZ = 'Europe/London'
@@ -71,6 +72,8 @@ export const slotKey = (appt) => `${appt.date}T${appt.time}`
  */
 export function dueReminders(appt, now = Date.now()) {
   if (!appt || typeof appt !== 'object') return []
+  // `appointments` is shared with other apps (Snip): only remind for Primpy's own bookings.
+  if (!LOYALTY.eligibleSources.includes(appt.source)) return []
   if (INACTIVE.has(String(appt.status || '').toLowerCase())) return []
   if (!appt.customerId || typeof appt.customerId !== 'string') return []
   const start = londonToEpoch(appt.date, appt.time)

@@ -55,6 +55,11 @@ test('sanitizePreviewVenue strips claimTokenHash and keeps public venue fields',
   assert.equal('listingSource' in safe, false)
 })
 
+test('buildClaimedProfilePatch carries the pay-at-salon-only setting onto the claimed account', () => {
+  const patch = buildClaimedProfilePatch({ shopName: 'A', payAtSalonOnly: true }, 'prev_1', {}, '2026-12-11T10:00:00.000Z')
+  assert.equal(patch.payAtSalonOnly, true)
+})
+
 test('buildClaimedProfilePatch promotes preview listing to live barber profile', () => {
   const patch = buildClaimedProfilePatch(
     {

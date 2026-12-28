@@ -548,6 +548,10 @@ export const primpy_syncServiceToSpotSlots = onCall(
     const d = req.data ?? {}
     const { businessId, bizRef, biz } = await venueForCaller(req, { verb: 'sync services' })
 
+    // Venues we've kept to pay-at-the-salon are never put on Spot Slots, so no card option (and no card fee) appears.
+    // This only stops new syncs; treatments already on Spot Slots stay there.
+    if (biz.payAtSalonOnly === true) return { businessId, results: [] }
+
     const services = Array.isArray(biz.barberServices) ? biz.barberServices.map((s) => ({ ...s })) : []
     const targetIds = Array.isArray(d.serviceIds) && d.serviceIds.length
       ? new Set(d.serviceIds.map(String))
