@@ -9,7 +9,7 @@ const H = 3600_000
 const at = (iso) => new Date(iso).getTime()
 const appt = (over = {}) => ({
   customerId: 'c1', barberId: 'v1', barberName: 'Glow Studio', serviceName: 'Cut & blow-dry',
-  date: '2026-12-15', time: '14:00', status: 'scheduled', createdAt: '2026-12-01T09:00:00.000Z', ...over,
+  date: '2026-12-15', time: '14:00', status: 'scheduled', source: 'primpy-web', createdAt: '2026-12-01T09:00:00.000Z', ...over,
 })
 
 test('londonToEpoch is DST-aware', () => {
@@ -29,6 +29,13 @@ test('reminderQueryDates covers today..+2 in London, across midnight UTC/BST', (
   assert.deepEqual(reminderQueryDates(new Date('2026-12-31T23:30:00Z')), ['2026-12-31', '2027-01-01', '2027-01-02'])
   // 23:30 UTC on 1 Jul is 00:30 BST on 2 Jul.
   assert.deepEqual(reminderQueryDates(new Date('2026-07-01T23:30:00Z')), ['2026-07-02', '2026-07-03', '2026-07-04'])
+})
+
+test('bookings from other apps in the shared collection get no reminders', () => {
+  const now = at('2026-12-15T12:30:00Z')
+  assert.deepEqual(dueReminders(appt({ source: undefined }), now), [])
+  assert.deepEqual(dueReminders(appt({ source: 'snip' }), now), [])
+  assert.deepEqual(dueReminders(appt({ source: 'spotslots-webhook' }), now), ['hour'])
 })
 
 test('day reminder: due inside 24h, not before, not inside 3h', () => {

@@ -123,6 +123,7 @@ const CLAIMABLE_FIELDS = [
   'spotSlotsCompanyId',
   'spotSlotsTourId',
   'listingSource',
+  'payAtSalonOnly',
 ]
 
 /**
