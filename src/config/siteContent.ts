@@ -73,7 +73,7 @@ export const PAGE_SEO: Record<string, PageSeo> = {
     ]),
   ),
   '/for-business': {
-    title: 'Primpy for business — free to list, never more than £9 for a new client',
+    title: 'Primpy for business — free to list, £9 max per new client',
     description:
       `List your salon, barbershop or spa on Primpy. ${FEE_PROMISE}`,
     h1: FOR_BUSINESS.h1,
