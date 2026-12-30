@@ -1,5 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import PublishChecklist from './PublishChecklist'; // OUTREACH: claimed-but-unpublished venues
 
 const tabs = [
   { to: '/business/calendar', label: 'Calendar' },
@@ -45,6 +46,7 @@ export default function BusinessNav() {
           </NavLink>
         ))}
       </div>
+      <PublishChecklist />
     </div>
   );
 }

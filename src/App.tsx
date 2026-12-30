@@ -9,6 +9,9 @@ import CategoryPage from './pages/CategoryPage';
 import SearchPage from './pages/SearchPage';
 import VenuePage from './pages/VenuePage';
 import PreviewVenuePage from './pages/PreviewVenuePage';
+import OutreachPreviewPage from './pages/OutreachPreviewPage'; // OUTREACH: /preview/op_… previews
+import AdminOutreachPage from './pages/AdminOutreachPage'; // OUTREACH: CSV -> previews
+import { isOutreachPreviewId } from './services/outreach';
 import BookingPage from './pages/BookingPage';
 import PayPage from './pages/PayPage';
 import ConfirmationPage from './pages/ConfirmationPage';
@@ -56,6 +59,12 @@ function ScrollToTop() {
   return null;
 }
 
+/** OUTREACH: /preview/op_… is an outreach preview (functions/outreachPreviews.js); other ids are listing-API previews. */
+function PreviewRoute() {
+  const { id = '' } = useParams();
+  return isOutreachPreviewId(id) ? <OutreachPreviewPage /> : <PreviewVenuePage />;
+}
+
 /** /login and /register are kept for deep links; they open the auth modal. */
 function AuthRoute() {
   const { openAuth } = useUi();
@@ -94,10 +103,11 @@ export default function App() {
           <Route path="/for-business" element={<ForBusinessPage />} />
           <Route path="/claim/:id" element={<ClaimListingPage />} />
           <Route path="/admin/claims" element={<AdminClaimsPage />} />
+          <Route path="/admin/outreach" element={<AdminOutreachPage />} />
           {/* end SUPPLY */}
           <Route path="/search" element={<SearchPage />} />
           <Route path="/venue/:id" element={<VenuePage />} />
-          <Route path="/preview/:id" element={<PreviewVenuePage />} />
+          <Route path="/preview/:id" element={<PreviewRoute />} />
           <Route path="/venue/:id/book" element={<BookingPage />} />
           <Route path="/venue/:id/book/:treatmentId" element={<LegacyBookRedirect />} />
           <Route path="/venue/:id/pay" element={<PayPage />} />
