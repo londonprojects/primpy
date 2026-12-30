@@ -214,7 +214,7 @@ export function buildOutreachPreviewDoc(row, prefill, { tokenHash, nowMs, create
     createdBy: createdBy || null,
     batchId: batchId || null,
     claimedBy: null,
-    nudgeSentAt: null,
+    // No nudgeSentAt yet: the claim sets it to null, which is what the nudge job queries for.
   }
 }
 
