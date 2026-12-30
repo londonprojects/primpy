@@ -1,19 +1,19 @@
 /**
  * Copy for the /for-business landing page (SUPPLY agent). Shared by the page and the Worker's
- * crawler-visible markup (worker/seo.js). Anything marked [TO CONFIRM] is placeholder copy the
- * owner must confirm before launch — see FOR_BUSINESS.pricingPlaceholder in siteContent.ts.
+ * crawler-visible markup (worker/seo.js). Fees come from the shared fee policy (config/fees.ts).
  */
 import { FOR_BUSINESS } from './siteContent';
+import { FEE_POLICY, FEE_PROMISE } from './fees';
 import { cities } from './cities';
 
 export const FOR_BUSINESS_PERKS: { title: string; text: string }[] = [
   {
-    title: 'No sign-up or monthly fee',
-    text: 'Pay-at-venue bookings cost you nothing. On card bookings you keep 85% — the same for a brand-new client as for a regular.',
+    title: 'Free to list, no monthly fee',
+    text: FEE_PROMISE,
   },
   {
-    title: 'No new-client premium',
-    text: 'We don’t charge more for clients we find you. One simple rate you can plan around.',
+    title: 'You only pay when we bring you someone new',
+    text: `${FEE_POLICY.newClientPercent}% of a new client’s first card booking, capped at £${FEE_POLICY.newClientCapMinor / 100}. Their repeat bookings carry no commission, only the card fee.`,
   },
   {
     title: 'Real-time availability',
@@ -33,10 +33,10 @@ export const FOR_BUSINESS_STEPS: { title: string; text: string }[] = [
 ];
 
 export const FOR_BUSINESS_FAQ: { q: string; a: string }[] = [
-  { q: 'How much does Primpy cost?', a: FOR_BUSINESS.pricingPlaceholder },
+  { q: 'How much does Primpy cost?', a: FOR_BUSINESS.pricing },
   {
-    q: 'Do you charge more for new clients?',
-    a: 'No. Pay-at-venue bookings are free, and on card bookings you keep 85% whether the client is new or a regular.',
+    q: 'What do repeat bookings cost?',
+    a: `Nothing from Primpy. We take ${FEE_POLICY.newClientPercent}% (never more than £${FEE_POLICY.newClientCapMinor / 100}) only on a new client’s first card booking with you. After that you pay just the card processing fee. Pay-at-venue bookings are free.`,
   },
   {
     q: 'My venue is already on Primpy. How do I take it over?',

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { listClaimRequests, reviewClaim, type ClaimRequest } from '../services/supply';
+import { listClaimRequests, reviewClaim, revokeClaim, type ClaimRequest } from '../services/supply';
 import { ErrorCard, LoginGate, Spinner } from '../components/ui';
 import { auth } from '../firebase';
 
@@ -84,6 +84,20 @@ export default function AdminClaimsPage() {
     }
   };
 
+  const revoke = async (r: ClaimRequest) => {
+    if (!window.confirm(`Revoke ${r.claimantName}’s claim on ${r.venueName}? Their link stops working${r.status === 'claimed' ? ', their copy of the venue comes down' : ''} and the listing can be claimed again.`)) return;
+    setBusyId(r.id);
+    setRowError((m) => ({ ...m, [r.id]: '' }));
+    try {
+      await revokeClaim(r.id);
+      setRows((list) => list?.map((x) => (x.id === r.id ? { ...x, status: 'revoked' } : x)) ?? null);
+    } catch (e) {
+      setRowError((m) => ({ ...m, [r.id]: e instanceof Error ? e.message : 'Failed.' }));
+    } finally {
+      setBusyId('');
+    }
+  };
+
   return (
     <div className="wrap w880 page">
       <div className="between" style={{ marginBottom: 18 }}>
@@ -117,14 +131,25 @@ export default function AdminClaimsPage() {
                   )}
                   {r.message && <p style={{ margin: '8px 0 0', fontSize: 14 }}>“{r.message}”</p>}
                 </div>
-                <span className={`status-pill claim-status-${r.status}`}>{r.status}</span>
+                <span className={`status-pill claim-status-${r.status}`}>{r.autoApproved ? `${r.status} · auto` : r.status}</span>
               </div>
+              {r.status === 'pending' && r.autoReason && (
+                <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>Not auto-approved: {r.autoReason.replace(/_/g, ' ')}</div>
+              )}
               {(r.status === 'pending' || r.status === 'approved') && (
                 <div className="row" style={{ gap: 8, marginTop: 12 }}>
                   <button className="btn btn-teal btn-sm h40" disabled={busyId === r.id} onClick={() => act(r, 'approve')}>
                     {r.status === 'approved' ? 'Send a new link' : 'Approve & send link'}
                   </button>
                   <button className="btn btn-outline btn-sm h40" disabled={busyId === r.id} onClick={() => act(r, 'reject')}>Reject</button>
+                  {r.status === 'approved' && (
+                    <button className="btn btn-outline btn-sm h40" disabled={busyId === r.id} onClick={() => revoke(r)}>Revoke</button>
+                  )}
+                </div>
+              )}
+              {r.status === 'claimed' && (
+                <div className="row" style={{ gap: 8, marginTop: 12 }}>
+                  <button className="btn btn-outline btn-sm h40" disabled={busyId === r.id} onClick={() => revoke(r)}>Revoke claim</button>
                 </div>
               )}
               {links[r.id] && (

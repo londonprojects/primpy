@@ -46,9 +46,8 @@ export default function ForBusinessPage() {
         <div className="fb-pricing card card-pad-lg">
           <div>
             <div className="eyebrow" style={{ color: 'var(--teal)' }}>Pricing</div>
-            <h2 id="fb-pricing" className="h-section" style={{ margin: '6px 0 10px' }}>Free to list. No new-client premium.</h2>
-            {/* TODO(owner-pricing): replace the placeholder in src/config/siteContent.ts (FOR_BUSINESS.pricingPlaceholder). */}
-            <p className="fb-placeholder" data-placeholder="pricing">{FOR_BUSINESS.pricingPlaceholder}</p>
+            <h2 id="fb-pricing" className="h-section" style={{ margin: '6px 0 10px' }}>Free to list. No monthly fee.</h2>
+            <p style={{ margin: 0, fontWeight: 600 }}>{FOR_BUSINESS.pricing}</p>
           </div>
           <ul className="gate-perks" style={{ margin: 0 }}>
             <li><span className="gate-tick" aria-hidden="true">✓</span>No fee on pay-at-venue bookings</li>
@@ -83,7 +82,7 @@ export default function ForBusinessPage() {
                 <span>{f.q}</span>
                 <span aria-hidden="true">{open === i ? '−' : '+'}</span>
               </button>
-              {open === i && <p className={`fb-faq-a${f.a === FOR_BUSINESS.pricingPlaceholder ? ' fb-placeholder' : ''}`}>{f.a}</p>}
+              {open === i && <p className="fb-faq-a">{f.a}</p>}
             </div>
           ))}
         </div>

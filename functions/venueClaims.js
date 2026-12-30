@@ -68,7 +68,7 @@ export function isClaimableListing(doc) {
  */
 export function reviewState(request, venue, decision) {
   if (!request) return { ok: false, code: 'failed-precondition', message: 'Claim request not found.' }
-  if (request.status === 'claimed' || request.status === 'rejected') {
+  if (request.status === 'claimed' || request.status === 'rejected' || request.status === 'revoked') {
     return { ok: false, code: 'failed-precondition', message: `This request is already ${request.status}.` }
   }
   if (decision === 'reject') return { ok: true }

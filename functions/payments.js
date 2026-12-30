@@ -14,10 +14,9 @@
  *
  * All amounts in this module are integer pence ("minor") unless the name says otherwise.
  */
-import { calculateFees } from './vendor/londonprojects-payments.js'
-import { VENUE_SHARE_PERCENT } from './spotSlotsSync.js'
+import { FEE_POLICY, venuePayout } from './feePolicy.js'
 
-export const CURRENCY = 'gbp'
+export const CURRENCY = FEE_POLICY.currency
 /** Stripe's minimum card charge in GBP. */
 export const MIN_CHARGE_MINOR = 30
 /** Site default free-cancellation window (keep in step with src/components/TrustStrip.tsx). */
@@ -28,21 +27,11 @@ export const PAYOUT_DELAY_HOURS = 24
 export const APP_TAG = 'primpy'
 
 /**
- * Primpy's fee model in the platform's FeeModel shape. Primpy keeps the same share it keeps on
- * Spot Slots bookings (100 - VENUE_SHARE_PERCENT) and pays Stripe's processing fee out of it;
- * the customer pays exactly the listed price. Upstream: add as `fees` on brand `primpy` in
- * londonprojects/platform packages/config.
+ * Primpy's fee is defined once, in feePolicy.js (FEE_POLICY): 15% capped at £9 on a new client's
+ * first paid booking with the venue, nothing on repeat bookings, and the venue pays the Stripe
+ * card fee. The customer always pays exactly the listed price; the fee comes out of the payout.
  */
-export const PRIMPY_FEES = Object.freeze({
-  platformFeePercent: 100 - VENUE_SHARE_PERCENT,
-  serviceFeePercent: 0,
-  stripeFeePercent: 0,
-  stripeFeeFixedMinor: 0,
-  stripeFeeOn: 'base',
-  rounding: 'minor',
-  hostPayout: 'base-minus-fee',
-  currency: CURRENCY,
-})
+export { FEE_POLICY }
 
 export class PaymentError extends Error {
   constructor(code, message) {
@@ -189,17 +178,20 @@ export function refundDecision({ appt, venue, ledger, actor, now = Date.now() })
 
 /* ---------------- venue payouts ---------------- */
 
-/** The venue's share of what Primpy finally kept, via the platform's calculateFees. */
-export function venueShareMinor(netMinor) {
-  if (!Number.isInteger(netMinor) || netMinor <= 0) return 0
-  return calculateFees(netMinor / 100, PRIMPY_FEES).minor.hostPayout
+/**
+ * The venue's payout from what Primpy finally kept. `newClient`: this is the client's first paid
+ * Primpy booking with the venue (index.js decides that once, when the money is paid out).
+ * `cardFeeMinor`: what Stripe charged to take the payment.
+ */
+export function payoutAmounts(keptMinor, { newClient, cardFeeMinor = 0 }) {
+  return venuePayout({ keptMinor, newClient, cardFeeMinor })
 }
 
 const DONE = new Set(['completed', 'no-show', 'noshow'])
 
 /**
- * Is the venue's share ready to be paid?
- * @returns {{ due: false, why: string } | { due: true, amountMinor: number }}
+ * Is the booking's money ready to be paid out? The amount itself comes from payoutAmounts().
+ * @returns {{ due: false, why: string } | { due: true, keptMinor: number }}
  */
 export function payoutDecision({ appt, ledger, now = Date.now() }) {
   if (!appt) return { due: false, why: 'no_booking' }
@@ -215,8 +207,7 @@ export function payoutDecision({ appt, ledger, now = Date.now() }) {
   } else if (!DONE.has(status)) {
     if (now < londonEpoch(appt.date, appt.time) + PAYOUT_DELAY_HOURS * 3600000) return { due: false, why: 'not_yet' }
   }
-  const amountMinor = venueShareMinor(net)
-  return amountMinor > 0 ? { due: true, amountMinor } : { due: false, why: 'nothing_kept' }
+  return { due: true, keptMinor: net }
 }
 
 /* ---------------- webhooks ---------------- */

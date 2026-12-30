@@ -19,8 +19,13 @@ customer ──card──▶ Primpy's Stripe account ──(after the visit)─�
 
 * **Deposits** exist only for venues whose doc sets `depositPercent` (20) or `depositFraction` (0.2), the same fields the
   web app already reads. **Cancellation window** = venue `cancellationHours` (else 24h), the same as the trust strip.
-* **Fees**: Primpy keeps `100 - VENUE_SHARE_PERCENT` (15%), the same share it keeps on Spot Slots bookings, and pays
-  Stripe's fee out of it. The customer pays exactly the listed price. Worked out with the platform's `calculateFees`.
+* **Fees** (`functions/feePolicy.js`, the one shared definition; the site and app import the same file via
+  `src/config/fees.ts`): free to list, no monthly fee. On a new client's first paid Primpy booking with a venue Primpy
+  takes 15% of what the venue keeps, capped at £9. Repeat bookings carry no commission; the venue pays only the card fee
+  Stripe charged for that payment (read from the charge's balance transaction). The customer pays exactly the listed
+  price or deposit. "First" is fixed once, at payout, on `primpyVenueClients/{venueId}__{uid}`, so a fully refunded
+  booking doesn't use it up and two payouts can't both count. Each ledger records `fees` (newClient, commission, card fee).
+  **Spot Slots card bookings are not on this policy**: Spot Slots pays each payee one fixed `sharePercent` (85%).
 * **Saved cards**: one Stripe customer per user (`primpyStripeCustomers/{uid}`), cards added with a SetupIntent or by
   ticking "Save this card" at checkout, listed/removed via `primpy_savedCards`.
 * **Spot Slots** is untouched: its payees, payouts and webhook work as before. With Primpy payments off, the pay page

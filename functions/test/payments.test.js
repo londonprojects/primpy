@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Stripe from 'stripe'
 import {
-  PRIMPY_FEES,
+  FEE_POLICY,
   WEBHOOK_EVENTS,
   amountDue,
   assertTestKey,
@@ -16,11 +16,10 @@ import {
   payoutDecision,
   refundDecision,
   refundedFields,
-  venueShareMinor,
+  payoutAmounts,
   webhookAction,
 } from '../payments.js'
-import { calculateFees, createExpressAccount, createHostTransfer, createOnboardingLink } from '../vendor/londonprojects-payments.js'
-import { VENUE_SHARE_PERCENT } from '../spotSlotsSync.js'
+import { createExpressAccount, createHostTransfer, createOnboardingLink } from '../vendor/londonprojects-payments.js'
 
 const code = (fn) => { try { fn(); return 'ok' } catch (e) { return e.code ?? e.message } }
 
@@ -120,20 +119,40 @@ test('refunds follow the venue’s cancellation window', () => {
   assert.equal(refundDecision({ appt, venue: {}, ledger: {}, actor: 'customer' }).reason, 'nothing_paid')
 })
 
-test('fees: Primpy keeps the same share as on Spot Slots, venue gets the rest', () => {
-  assert.equal(PRIMPY_FEES.platformFeePercent, 100 - VENUE_SHARE_PERCENT)
-  assert.equal(venueShareMinor(4500), 3825)
-  assert.equal(venueShareMinor(999), 849) // 15% of 999 = 149.85 -> 150
-  assert.equal(venueShareMinor(0), 0)
-  const f = calculateFees(45, PRIMPY_FEES)
-  assert.equal(f.minor.total, 4500) // the customer pays exactly the listed price
+test('fees: checkout charges the customer exactly the listed price (or deposit), never the fee', () => {
+  assert.equal(amountDue('full', 4500, {}), 4500)
+  assert.equal(amountDue('full', 20000, {}), 20000)
+  assert.equal(amountDue('deposit', 4500, { depositPercent: 20 }), 900)
+  assert.equal(FEE_POLICY.newClientPercent, 15)
+  assert.equal(FEE_POLICY.newClientCapMinor, 900)
+})
+
+test('fees: a new client\'s first paid booking costs the venue 15%, never above £9', () => {
+  assert.equal(payoutAmounts(4500, { newClient: true }).commissionMinor, 675) // 15% of £45
+  assert.equal(payoutAmounts(6000, { newClient: true }).commissionMinor, 900) // exactly £9 at £60
+  assert.equal(payoutAmounts(20000, { newClient: true }).commissionMinor, 900) // 15% of £200 = £30 -> capped at £9
+  assert.equal(payoutAmounts(999, { newClient: true }).commissionMinor, 150) // 149.85 -> 150
+  for (let p = 1; p <= 100000; p += 37) {
+    const c = payoutAmounts(p, { newClient: true }).commissionMinor
+    assert.ok(c <= 900 && c <= Math.round(p * 0.15) && c >= 0, `price ${p}`)
+  }
+  const a = payoutAmounts(4500, { newClient: true, cardFeeMinor: 88 })
+  assert.deepEqual(a, { keptMinor: 4500, commissionMinor: 675, cardFeeMinor: 88, payoutMinor: 3737 })
+})
+
+test('fees: repeat bookings carry no commission, only the card fee', () => {
+  assert.deepEqual(payoutAmounts(4500, { newClient: false, cardFeeMinor: 88 }), { keptMinor: 4500, commissionMinor: 0, cardFeeMinor: 88, payoutMinor: 4412 })
+  assert.equal(payoutAmounts(20000, { newClient: false }).commissionMinor, 0)
+  assert.equal(payoutAmounts(0, { newClient: true }).payoutMinor, 0)
+  // the venue is never asked to pay more than it kept
+  assert.equal(payoutAmounts(50, { newClient: true, cardFeeMinor: 100 }).payoutMinor, 0)
 })
 
 test('payoutDecision: after the visit, after a kept late cancel, never twice or while disputed', () => {
   const now = Date.parse('2026-12-20T12:00:00Z')
   const ledger = { capturedMinor: 4500, refundedMinor: 0 }
   const past = { date: '2026-12-18', time: '10:00', status: 'scheduled' }
-  assert.deepEqual(payoutDecision({ appt: past, ledger, now }), { due: true, amountMinor: 3825 })
+  assert.deepEqual(payoutDecision({ appt: past, ledger, now }), { due: true, keptMinor: 4500 })
   assert.equal(payoutDecision({ appt: { ...past, date: '2026-12-20', time: '09:00' }, ledger, now }).why, 'not_yet') // < 24h after start
   assert.equal(payoutDecision({ appt: { ...past, date: '2026-12-20', time: '09:00', status: 'completed' }, ledger, now }).due, true)
   assert.equal(payoutDecision({ appt: { ...past, status: 'no-show' }, ledger, now }).due, true)
@@ -143,7 +162,7 @@ test('payoutDecision: after the visit, after a kept late cancel, never twice or 
   assert.equal(payoutDecision({ appt: cancelled, ledger, now }).why, 'cancellation_pending')
   assert.equal(payoutDecision({ appt: cancelled, ledger: { ...ledger, cancellation: { refundMinor: 4500 } }, now }).why, 'refund_pending')
   assert.equal(payoutDecision({ appt: cancelled, ledger: { ...ledger, refundedMinor: 4500, cancellation: { refundMinor: 4500 } }, now }).why, 'nothing_kept')
-  assert.deepEqual(payoutDecision({ appt: cancelled, ledger: { ...ledger, cancellation: { refundMinor: 0 } }, now }), { due: true, amountMinor: 3825 })
+  assert.deepEqual(payoutDecision({ appt: cancelled, ledger: { ...ledger, cancellation: { refundMinor: 0 } }, now }), { due: true, keptMinor: 4500 })
   // an earlier partial refund (400) then a cancellation refunding the rest (4100): pending until 4500 refunded
   const partial = { capturedMinor: 4500, refundedMinor: 400, cancellation: { refundMinor: 4100, targetRefundedMinor: 4500 } }
   assert.equal(payoutDecision({ appt: cancelled, ledger: partial, now }).why, 'refund_pending')

@@ -742,6 +742,7 @@ textarea.input { padding: 14px 16px; border-radius: 16px; font-size: 15px; resiz
 .claim-status-approved { background: var(--teal-soft); color: var(--teal-dark); }
 .claim-status-claimed { background: var(--ink); color: #fff; }
 .claim-status-rejected { background: var(--danger-soft); color: var(--danger); }
+.claim-status-revoked { background: var(--danger-soft); color: var(--danger); }
 .biz-teaser { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 22px; padding: 18px 22px; background: var(--surface-2); color: var(--ink); font-size: 16px; text-decoration: none; }
 .biz-teaser:hover { border-color: var(--teal); }
 .biz-teaser-cta { font-weight: 700; color: var(--teal); white-space: nowrap; }
