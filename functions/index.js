@@ -175,6 +175,7 @@ export const primpy_createBooking = onCall({ region: 'europe-west2' }, async (re
     const venueSnap = await db.doc(`users/${venueId}`).get()
     const venue = venueSnap.data()
     if (!venueSnap.exists || !['barber', 'admin'].includes(venue.role)) throw new BookingError('failed-precondition', 'Venue not found.')
+    if (venue.publishState === 'draft') throw new BookingError('failed-precondition', 'Venue not found.')
     const items = resolveTreatments(venue, d.treatmentIds)
     const ref = db.collection('appointments').doc()
     await db.runTransaction(async (tx) => {
@@ -2100,6 +2101,8 @@ async function bookableVenue(venueId, uid) {
   const snap = await db.doc(`users/${venueId}`).get()
   const venue = snap.data()
   if (!snap.exists || !['barber', 'admin'].includes(venue.role)) throw new BookingError('failed-precondition', 'Venue not found.')
+  // An outreach preview claimed but not yet published can't be booked, even by id.
+  if (venue.publishState === 'draft') throw new BookingError('failed-precondition', 'Venue not found.')
   return venue
 }
 

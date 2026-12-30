@@ -7,7 +7,7 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
-    "lint": "node --check index.js && node --check emails.js && node --check send.js && node --check availability.js && node --check booking.js && node --check venueListingApi.js && node --check previewClaim.js && node --check spotSlotsSync.js && node --check spotSlotsWebhook.js && node --check venueClaims.js && node --check claimObservability.js && node --check reviews.js && node --check loyalty.js && node --check loyaltyConfig.js && node --check push.js && node --check payments.js && node --check feePolicy.js && node --check claimAutoApprove.js && node --check vendor/londonprojects-payments.js"
+    "lint": "node --check index.js && node --check emails.js && node --check send.js && node --check availability.js && node --check booking.js && node --check venueListingApi.js && node --check previewClaim.js && node --check spotSlotsSync.js && node --check spotSlotsWebhook.js && node --check venueClaims.js && node --check claimObservability.js && node --check reviews.js && node --check loyalty.js && node --check loyaltyConfig.js && node --check push.js && node --check payments.js && node --check feePolicy.js && node --check claimAutoApprove.js && node --check outreachPreviews.js && node --check websitePrefill.js && node --check safeFetch.js && node --check vendor/londonprojects-payments.js"
   },
   "dependencies": {
     "firebase-admin": "^12.6.0",
