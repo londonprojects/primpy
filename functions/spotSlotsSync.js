@@ -84,7 +84,14 @@ export function parseExternalRef(externalRef) {
   return { businessId: m[1], serviceId: m[2] }
 }
 
-/** Share of Primpy's Spot Slots payout (what's left after Spot's fee) that goes to the venue. */
+/**
+ * Share of Primpy's Spot Slots payout (what's left after Spot's fee) that goes to the venue.
+ *
+ * NOT YET ON THE PRIMPY FEE POLICY (feePolicy.js). Spot Slots applies one sharePercent per payee
+ * to every booking, so it can't express "15% capped at £9 on a new client's first booking, 0% on
+ * repeats". Until Spot Slots takes a per-booking share (or Primpy pays venues itself, see
+ * payments.js), card bookings taken through Spot Slots still pay the venue 85%.
+ */
 export const VENUE_SHARE_PERCENT = 85
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/

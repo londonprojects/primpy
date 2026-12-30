@@ -128,6 +128,10 @@ class InnerHtml {
   element(el) { el.setInnerContent(this.html, { html: true }); }
 }
 
+/** Pages that must never be indexed: private salon previews (they carry a claim token in the URL). */
+export const isPrivatePath = (path) => /^\/preview\//i.test(path);
+const PRIVATE_HEAD = '<meta name="robots" content="noindex, nofollow, noarchive" /><meta name="referrer" content="no-referrer" />';
+
 /** Pages, the sitemap and 404s. Other files (assets, robots.txt) come from ASSETS as they are. */
 export async function seoFetch(request, env) {
   const target = redirectTarget(request);
@@ -161,11 +165,19 @@ export async function seoFetch(request, env) {
       .on('div#root', new InnerHtml(shellHtml(path, seo)));
     if (seo.description) rw = rw.on('meta[name="description"]', new AttrSetter('content', seo.description));
   }
-  if (!notFound) rw = rw.on('head', new HeadAppender(`<link rel="canonical" href="${esc(ORIGIN + path)}" />`));
+  // Private previews (/preview/:id?token=…): never indexed, no canonical, and the tokened URL is never sent as a Referer.
+  const privatePage = !notFound && isPrivatePath(path);
+  if (privatePage) rw = rw.on('head', new HeadAppender(PRIVATE_HEAD));
+  else if (!notFound) rw = rw.on('head', new HeadAppender(`<link rel="canonical" href="${esc(ORIGIN + path)}" />`));
   const out = rw.transform(res);
   // The same index.html becomes different pages here, so don't let its ETag answer for them.
   const headers = new Headers(out.headers);
   headers.delete('etag');
+  if (privatePage) {
+    headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    headers.set('Referrer-Policy', 'no-referrer');
+    headers.set('Cache-Control', 'private, no-store');
+  }
   if (notFound) return new Response(out.body, { status: 404, headers });
   return new Response(out.body, { status: out.status, statusText: out.statusText, headers });
 }

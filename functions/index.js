@@ -175,6 +175,7 @@ export const primpy_createBooking = onCall({ region: 'europe-west2' }, async (re
     const venueSnap = await db.doc(`users/${venueId}`).get()
     const venue = venueSnap.data()
     if (!venueSnap.exists || !['barber', 'admin'].includes(venue.role)) throw new BookingError('failed-precondition', 'Venue not found.')
+    if (venue.publishState === 'draft') throw new BookingError('failed-precondition', 'Venue not found.')
     const items = resolveTreatments(venue, d.treatmentIds)
     const ref = db.collection('appointments').doc()
     await db.runTransaction(async (tx) => {
@@ -492,6 +493,229 @@ export const primpy_claimVenuePreview = onCall({ region: 'europe-west2' }, async
 
   return claimed
 })
+
+/* ---------- OUTREACH previews: CSV -> private unpublished previews, email-bound claim, publish, nudge ----------
+ * Logic and data model: outreachPreviews.js (pure, tested), websitePrefill.js, safeFetch.js.
+ * outreach_previews/* has no client rule, so the rules' catch-all denies every client read/write. */
+import { onSchedule as outreachOnSchedule } from 'firebase-functions/v2/scheduler'
+import {
+  MAX_IMPORT_ROWS,
+  OUTREACH_COLLECTION,
+  REMOVED_PREVIEW_DROPS,
+  buildOutreachClaimPatch,
+  buildPublishPatch,
+  fetchWebsitePrefill,
+  firestoreOutreachStore,
+  isOutreachPreviewId,
+  maskEmail,
+  nudgeDue,
+  outreachNudgeEmail,
+  outreachPreviewState,
+  outreachRemoveState,
+  publicOutreachPreview,
+  publishChecklist,
+  readOutreachCsv,
+  runOutreachImport,
+  toOutputCsv,
+} from './outreachPreviews.js'
+
+const OUTREACH_BATCHES = 'outreach_batches'
+
+function outreachArgs(req) {
+  const d = req.data ?? {}
+  const id = typeof d.id === 'string' ? d.id.trim() : ''
+  const token = typeof d.token === 'string' ? d.token.trim() : ''
+  if (!isOutreachPreviewId(id) || !token || token.length > 200) {
+    throw new HttpsError('invalid-argument', 'This preview link is missing its id or token.')
+  }
+  return { id, token }
+}
+
+/**
+ * Admin only (Firebase Auth custom claim `admin: true`). { csv: string, apply?: boolean }
+ * -> { batchId, apply, counts, results: [{ name, email, preview_link, status }], csv }.
+ * Dry run unless apply === true. Create-only: never updates an existing listing or preview,
+ * so a rerun creates nothing and never rotates a token. Raw links exist only in this response.
+ */
+export const primpy_importOutreachPreviews = onCall(
+  { region: 'europe-west2', timeoutSeconds: 540, memory: '512MiB' },
+  async (req) => {
+    const uid = signedInCustomer(req)
+    if (req.auth?.token?.admin !== true) throw new HttpsError('permission-denied', 'Only Primpy admins can import outreach previews.')
+    const d = req.data ?? {}
+    if (typeof d.csv !== 'string' || !d.csv.trim()) throw new HttpsError('invalid-argument', 'Upload a CSV with salon name, website, area and email.')
+    if (d.csv.length > 500_000) throw new HttpsError('invalid-argument', 'That CSV is too large.')
+    const rows = readOutreachCsv(d.csv)
+    if (!rows.length) throw new HttpsError('invalid-argument', 'The CSV has no salons in it.')
+    if (rows.length > MAX_IMPORT_ROWS) throw new HttpsError('invalid-argument', `At most ${MAX_IMPORT_ROWS} salons per import. Split the file.`)
+    const apply = d.apply === true
+    const batchRef = db.collection(OUTREACH_BATCHES).doc()
+    const { results, counts } = await runOutreachImport(rows, {
+      store: firestoreOutreachStore(db),
+      prefill: d.prefill === false ? null : fetchWebsitePrefill,
+      apply,
+      siteUrl: SITE_URL,
+      createdBy: uid,
+      batchId: batchRef.id,
+    })
+    if (apply) {
+      // Counts and ids only: the links (tokens) are never stored.
+      await batchRef.set({ createdAt: new Date().toISOString(), createdBy: uid, rows: rows.length, counts, previewIds: results.filter((r) => r.preview_link).map((r) => r.id) }).catch(() => {})
+    }
+    const out = results.map(({ name, email, preview_link, status }) => ({ name, email, preview_link, status }))
+    return { batchId: apply ? batchRef.id : null, apply, counts, results: out, csv: toOutputCsv(out) }
+  },
+)
+
+/** Token holder (no sign-in needed): the preview's venue fields, or why it can't be shown. */
+export const primpy_getOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const { id, token } = outreachArgs(req)
+  const ref = db.collection(OUTREACH_COLLECTION).doc(id)
+  const snap = await ref.get()
+  const data = snap.exists ? snap.data() : null
+  const state = outreachPreviewState(data, token, Date.now())
+  if (!state.ok) {
+    if (state.reason === 'already-claimed' && data?.publishedAt && data?.claimedBy) {
+      return { ok: false, reason: state.reason, message: 'This page is live.', liveVenueId: data.claimedBy }
+    }
+    return { ok: false, reason: state.reason, message: state.message }
+  }
+  const nowIso = new Date().toISOString()
+  await ref.set({ previewViews: FieldValue.increment(1), previewLastOpenedAt: nowIso, ...(data.previewOpenedAt ? {} : { previewOpenedAt: nowIso }) }, { merge: true }).catch(() => {})
+  return { ok: true, id, venue: publicOutreachPreview(data), expiresAt: new Date(state.expiresAt).toISOString(), emailHint: maskEmail(data.outreachEmail) }
+})
+
+/**
+ * Claim from the link, no admin approval: needs the link's token (not expired) AND the signed-in
+ * account's email (Firebase Auth, lowercased) to be the address the link was sent to.
+ * The venue moves onto the claimant's users/{uid} doc UNPUBLISHED (listingStatus 'unlisted',
+ * publishState 'draft'); nothing is public until primpy_publishVenue.
+ */
+export const primpy_claimOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  const { id, token } = outreachArgs(req)
+  const email = typeof req.auth?.token?.email === 'string' ? req.auth.token.email.trim().toLowerCase() : ''
+  const previewRef = db.collection(OUTREACH_COLLECTION).doc(id)
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+  return db.runTransaction(async (tx) => {
+    const [previewSnap, userSnap] = await Promise.all([tx.get(previewRef), tx.get(userRef)])
+    const preview = previewSnap.exists ? previewSnap.data() : null
+    const state = outreachPreviewState(preview, token, Date.now(), { claimantEmail: email, claimantUid: uid })
+    if (!state.ok) {
+      if (state.reason === 'already-yours') return { venueId: uid, shopName: String(preview.shopName || 'Your venue'), already: true }
+      // Never 'not-found' from a callable (the web app reads it as "not deployed").
+      throw new HttpsError(state.reason === 'wrong-email' ? 'permission-denied' : 'failed-precondition', state.message)
+    }
+    const userData = userSnap.exists ? userSnap.data() : {}
+    if (
+      ['barber', 'admin'].includes(userData?.role) &&
+      Array.isArray(userData?.barberServices) &&
+      userData.barberServices.length > 0 &&
+      userData.claimedFromOutreachPreviewId !== id
+    ) {
+      throw new HttpsError('failed-precondition', `This account already manages "${userData.shopName || 'another venue'}". Sign up with a new account using ${maskEmail(email)} to claim "${preview.shopName || 'this salon'}".`)
+    }
+    tx.set(userRef, buildOutreachClaimPatch(preview, id, userData, nowIso, email), { merge: true })
+    tx.update(previewRef, { status: 'claimed', claimedBy: uid, claimedAt: nowIso, claimTokenHash: FieldValue.delete(), nudgeSentAt: null, updatedAt: nowIso })
+    return { venueId: uid, shopName: String(preview.shopName || 'Your venue'), already: false }
+  })
+})
+
+/** "Remove this preview" from the link (no sign-in): hides it for good and keeps only what stops a rerun recreating it. */
+export const primpy_removeOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const { id, token } = outreachArgs(req)
+  const ref = db.collection(OUTREACH_COLLECTION).doc(id)
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    const state = outreachRemoveState(snap.exists ? snap.data() : null, token)
+    if (!state.ok) throw new HttpsError('failed-precondition', state.message)
+    if (state.already) return { removed: true }
+    const patch = { status: 'removed', removedAt: new Date().toISOString() }
+    for (const f of REMOVED_PREVIEW_DROPS) patch[f] = FieldValue.delete()
+    tx.update(ref, patch)
+    return { removed: true }
+  })
+})
+
+/**
+ * Owner: publish their claimed venue once the checklist is done (details, photo, prices).
+ * Requires a verified sign-in email: the claim only needed the emailed link, publishing is the public step.
+ */
+export const primpy_publishVenue = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  if (req.auth?.token?.email_verified !== true) {
+    throw new HttpsError('failed-precondition', 'Verify your email address first: we’ve sent you a link. Then press Publish again.')
+  }
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+  const res = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(userRef)
+    const doc = snap.exists ? snap.data() : null
+    if (!doc || !['barber', 'admin'].includes(doc.role)) throw new HttpsError('failed-precondition', 'Only venue accounts can publish.')
+    const c = publishChecklist(doc)
+    if (c.published) return { published: true, already: true, previewId: doc.claimedFromOutreachPreviewId || null }
+    if (!c.canPublish) throw new HttpsError('failed-precondition', `Finish these first: ${c.missing.join(', ')}.`)
+    tx.set(userRef, buildPublishPatch(nowIso), { merge: true })
+    return { published: true, already: false, previewId: doc.claimedFromOutreachPreviewId || null }
+  })
+  if (!res.already && isOutreachPreviewId(res.previewId)) {
+    await db.collection(OUTREACH_COLLECTION).doc(res.previewId).set({ publishedAt: nowIso }, { merge: true }).catch(() => {})
+  }
+  return { published: true, already: res.already }
+})
+
+/** One reminder email, 2 days after a claim, if the owner still hasn't published. nudgeSentAt makes it once only. */
+export const primpy_outreachNudges = outreachOnSchedule(
+  { schedule: 'every 6 hours', region: 'europe-west2', secrets: [RESEND_API_KEY] },
+  async () => {
+    const snap = await db.collection(OUTREACH_COLLECTION).where('nudgeSentAt', '==', null).limit(300).get()
+    const nowMs = Date.now()
+    for (const d of snap.docs) {
+      const preview = d.data()
+      if (preview.status !== 'claimed' || !preview.claimedBy) continue
+      const ownerRef = db.doc(`users/${preview.claimedBy}`)
+      const nowIso = new Date().toISOString()
+      // Claim the nudge in a transaction so overlapping runs can't both send it.
+      const due = await db.runTransaction(async (tx) => {
+        const [p, o] = await Promise.all([tx.get(d.ref), tx.get(ownerRef)])
+        const pd = p.data()
+        const od = o.exists ? o.data() : null
+        if (pd?.nudgeSentAt) return null
+        if (!nudgeDue(pd, od, nowMs)) {
+          // Published (or owner gone) after the 2 days: record that no nudge is needed, so it's never sent.
+          if (toNudgeAge(pd, nowMs) && (!od || publishChecklist(od).published)) tx.update(d.ref, { nudgeSentAt: 'not-needed' })
+          return null
+        }
+        tx.update(d.ref, { nudgeSentAt: nowIso })
+        return od
+      })
+      if (!due) continue
+      try {
+        let to = ''
+        try { to = (await getAuth().getUser(preview.claimedBy)).email || '' } catch { /* deleted */ }
+        if (!to) throw new Error('no email')
+        const mail = outreachNudgeEmail({ shopName: due.shopName || preview.shopName, siteUrl: SITE_URL, checklist: publishChecklist(due) })
+        await sendEmail({ apiKey: RESEND_API_KEY.value(), from: EMAIL_FROM, idempotencyKey: `primpy-outreach-nudge-${d.id}`, to, ...mail })
+      } catch (err) {
+        if (String(err?.message) === 'no email') {
+          await d.ref.update({ nudgeSentAt: 'no-email' }).catch(() => {})
+        } else {
+          // Release so the next run retries; Resend's Idempotency-Key stops a double send meanwhile.
+          await d.ref.update({ nudgeSentAt: null }).catch(() => {})
+          console.error(JSON.stringify({ kind: 'outreach_nudge_failed', previewId: d.id }))
+        }
+      }
+    }
+  },
+)
+
+/** True once 2 days have passed since the claim. */
+function toNudgeAge(preview, nowMs) {
+  const at = Date.parse(preview?.claimedAt || '')
+  return Number.isFinite(at) && nowMs - at >= 2 * 86_400_000
+}
+/* ---------- end OUTREACH ---------- */
 
 /* ---------- Spot Slots Model A: Service Sync + Signed Webhook & Payout Ledger ---------- */
 
@@ -838,6 +1062,13 @@ import {
   parseReviewInput,
   reviewState,
 } from './venueClaims.js'
+import { autoApproveDecision, buildRevocation, digestEmail, revokeUrl, verifyRevoke } from './claimAutoApprove.js'
+
+/** reviewedBy on requests approved by claimAutoApprove.js rather than a person. */
+const AUTO_REVIEWER = 'auto-email-domain'
+/** Signs the revoke links in the daily digest: firebase functions:secrets:set PRIMPY_CLAIM_REVOKE_SECRET */
+const CLAIM_REVOKE_SECRET = defineSecret('PRIMPY_CLAIM_REVOKE_SECRET')
+const FUNCTIONS_URL = process.env.PRIMPY_FUNCTIONS_URL || 'https://europe-west2-currentlyremote-snip.cloudfunctions.net'
 import {
   ALERT_EMAIL_STATUSES,
   CLAIM_ALERTS_COLLECTION,
@@ -917,7 +1148,7 @@ export const primpy_venueRedirect = onRequest({ region: 'europe-west2', maxInsta
 
 /** Record a safe telemetry event whenever a claim request doc is saved to Firestore. */
 export const primpy_onClaimRequestCreated = onDocumentCreated(
-  { document: `${CLAIM_REQUESTS}/{requestId}`, region: 'europe-west2' },
+  { document: `${CLAIM_REQUESTS}/{requestId}`, region: 'europe-west2', secrets: [RESEND_API_KEY] },
   async (event) => {
     if (!event.data) return
     const requestId = event.params.requestId
@@ -935,8 +1166,58 @@ export const primpy_onClaimRequestCreated = onDocumentCreated(
       venueId: typeof data.venueId === 'string' ? data.venueId : null,
       status: typeof data.status === 'string' ? data.status : 'pending',
     })
+    try {
+      await autoApproveClaim(event.data.ref, requestId, supportRef)
+    } catch (e) {
+      // Left in the admin queue as an ordinary pending request.
+      console.error(JSON.stringify({ kind: 'claim_auto_approve_failed', requestId, supportRef, message: String(e?.message || e).slice(0, 200) }))
+    }
   },
 )
+
+/**
+ * Approve a fresh claim request at once when the claimant's verified email is on the venue's own
+ * website domain (claimAutoApprove.js). Otherwise it stays pending for an admin.
+ */
+async function autoApproveClaim(reqRef, requestId, supportRef) {
+  const first = (await reqRef.get()).data() || {}
+  const venueId = typeof first.venueId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(first.venueId) ? first.venueId : ''
+  if (!venueId) return
+  let claimant = null
+  if (typeof first.uid === 'string' && first.uid) {
+    try {
+      const u = await getAuth().getUser(first.uid)
+      claimant = { email: u.email || '', emailVerified: u.emailVerified === true }
+    } catch { /* deleted user: not auto-approved */ }
+  }
+  const venueRef = db.doc(`users/${venueId}`)
+  const rawToken = generatePreviewToken()
+  const outcome = await db.runTransaction(async (tx) => {
+    const [r, v] = [await tx.get(reqRef), await tx.get(venueRef)]
+    const request = r.data()
+    const venue = v.exists ? v.data() : null
+    const decision = autoApproveDecision({ request, venue, claimant })
+    if (!decision.auto) {
+      tx.update(reqRef, { autoApproval: { approved: false, reason: decision.reason } })
+      return { decision, request, venue }
+    }
+    const approval = buildApproval({ requestId, rawToken, reviewerUid: AUTO_REVIEWER, supportRef })
+    tx.set(venueRef, approval.venuePatch, { merge: true })
+    tx.set(reqRef, {
+      ...approval.requestPatch,
+      autoApproved: true,
+      autoApprovedAt: approval.requestPatch.reviewedAt,
+      autoApproval: { approved: true, reason: 'email_domain_matches_website', domain: decision.domain },
+    }, { merge: true })
+    return { decision, request, venue, approval }
+  })
+  if (!outcome.approval) return
+  await recordClaimEvent({ stage: 'admin_review', outcome: 'ok', supportRef, requestId, venueId, reviewerUid: AUTO_REVIEWER, status: 'approved' })
+  await sendClaimLink({
+    reqRef, request: outcome.request, venue: outcome.venue, venueId, requestId, rawToken,
+    expiresAt: outcome.approval.expiresAt, supportRef, tokenHash: outcome.approval.venuePatch.ownerClaimTokenHash,
+  })
+}
 
 /**
  * Safe telemetry endpoint called by the browser if saving a `venue_claim_requests` doc fails.
@@ -979,6 +1260,94 @@ export const primpy_recordClaimSubmitFailure = onCall({ region: 'europe-west2' }
 
   return { recorded: true, supportRef, errorCode }
 })
+
+/**
+ * Email the claimant their claim link (admin approval or auto-approval) and record the outcome on
+ * the request. Never throws: a failed send is recorded and raises a claim alert.
+ */
+async function sendClaimLink({ reqRef, request, venue, venueId, requestId, rawToken, expiresAt, supportRef, tokenHash }) {
+  const url = claimUrl(SITE_URL, venueId, rawToken)
+  const nowIso = new Date().toISOString()
+  let emailed = false
+  let emailStatus = 'failed'
+  let emailProviderId = null
+  try {
+    const mail = claimLinkEmail({
+      venueName: venue.shopName || request.venueName,
+      claimantName: request.claimantName,
+      url,
+      expiresAt,
+      supportRef,
+    })
+    const sent = await sendEmail({
+      apiKey: RESEND_API_KEY.value(),
+      from: EMAIL_FROM,
+      idempotencyKey: `primpy-claim-${requestId}-${tokenHash.slice(0, 16)}`,
+      to: request.claimantEmail,
+      tags: [
+        { name: 'support_ref', value: supportRef },
+        { name: 'request_id', value: requestId },
+      ],
+      ...mail,
+    })
+    if (sent?.skipped) {
+      emailStatus = 'skipped'
+      emailed = false
+    } else {
+      emailStatus = 'accepted'
+      emailProviderId = typeof sent?.id === 'string' ? sent.id : null
+      emailed = true
+    }
+    await reqRef.set(
+      {
+        emailStatus,
+        emailProviderId,
+        emailUpdatedAt: nowIso,
+        emailErrorCode: null,
+      },
+      { merge: true },
+    )
+    await recordClaimEvent({
+      stage: 'email_send',
+      outcome: emailed ? 'ok' : 'skipped',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus,
+      emailProviderId,
+    })
+  } catch {
+    emailStatus = 'failed'
+    emailed = false
+    await reqRef.set(
+      {
+        emailStatus: 'failed',
+        emailUpdatedAt: nowIso,
+        emailErrorCode: 'EMAIL_SEND_FAILED',
+      },
+      { merge: true },
+    )
+    await recordClaimEvent({
+      stage: 'email_send',
+      outcome: 'failed',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus: 'failed',
+      errorCode: 'EMAIL_SEND_FAILED',
+    })
+    await emitClaimAlert({
+      type: 'CLAIM_EMAIL_FAILED',
+      severity: 'error',
+      supportRef,
+      requestId,
+      venueId,
+      emailStatus: 'failed',
+      errorCode: 'EMAIL_SEND_FAILED',
+    })
+  }
+  return { url, emailed, emailStatus }
+}
 
 /**
  * Admin-only: approve (issue + email a claim link) or reject a `venue_claim_requests` doc.
@@ -1043,86 +1412,7 @@ export const primpy_reviewVenueClaim = onCall({ region: 'europe-west2', secrets:
     status: 'approved',
   })
 
-  const url = claimUrl(SITE_URL, venueId, rawToken)
-  const nowIso = new Date().toISOString()
-  let emailed = false
-  let emailStatus = 'failed'
-  let emailProviderId = null
-  try {
-    const mail = claimLinkEmail({
-      venueName: venue.shopName || request.venueName,
-      claimantName: request.claimantName,
-      url,
-      expiresAt,
-      supportRef,
-    })
-    const sent = await sendEmail({
-      apiKey: RESEND_API_KEY.value(),
-      from: EMAIL_FROM,
-      idempotencyKey: `primpy-claim-${requestId}-${venuePatch.ownerClaimTokenHash.slice(0, 16)}`,
-      to: request.claimantEmail,
-      tags: [
-        { name: 'support_ref', value: supportRef },
-        { name: 'request_id', value: requestId },
-      ],
-      ...mail,
-    })
-    if (sent?.skipped) {
-      emailStatus = 'skipped'
-      emailed = false
-    } else {
-      emailStatus = 'accepted'
-      emailProviderId = typeof sent?.id === 'string' ? sent.id : null
-      emailed = true
-    }
-    await reqRef.set(
-      {
-        emailStatus,
-        emailProviderId,
-        emailUpdatedAt: nowIso,
-        emailErrorCode: null,
-      },
-      { merge: true },
-    )
-    await recordClaimEvent({
-      stage: 'email_send',
-      outcome: emailed ? 'ok' : 'skipped',
-      supportRef,
-      requestId,
-      venueId,
-      emailStatus,
-      emailProviderId,
-    })
-  } catch {
-    emailStatus = 'failed'
-    emailed = false
-    await reqRef.set(
-      {
-        emailStatus: 'failed',
-        emailUpdatedAt: nowIso,
-        emailErrorCode: 'EMAIL_SEND_FAILED',
-      },
-      { merge: true },
-    )
-    await recordClaimEvent({
-      stage: 'email_send',
-      outcome: 'failed',
-      supportRef,
-      requestId,
-      venueId,
-      emailStatus: 'failed',
-      errorCode: 'EMAIL_SEND_FAILED',
-    })
-    await emitClaimAlert({
-      type: 'CLAIM_EMAIL_FAILED',
-      severity: 'error',
-      supportRef,
-      requestId,
-      venueId,
-      emailStatus: 'failed',
-      errorCode: 'EMAIL_SEND_FAILED',
-    })
-  }
+  const { url, emailed, emailStatus } = await sendClaimLink({ reqRef, request, venue, venueId, requestId, rawToken, expiresAt, supportRef, tokenHash: venuePatch.ownerClaimTokenHash })
   return { status: 'approved', supportRef, claimUrl: url, expiresAt, emailed, emailStatus }
 })
 
@@ -1306,6 +1596,130 @@ export const primpy_resendWebhook = onRequest(
 )
 
 /** Scheduled check for pending claim requests stuck longer than 48 hours. */
+/**
+ * Revoke an approved or completed claim so the listing can be claimed again (claimAutoApprove.js
+ * buildRevocation). Used by the digest's revoke link and the admin claims page.
+ */
+async function revokeClaim(requestId, reviewerUid) {
+  const reqRef = db.collection(CLAIM_REQUESTS).doc(requestId)
+  const nowIso = new Date().toISOString()
+  const result = await db.runTransaction(async (tx) => {
+    const r = await tx.get(reqRef)
+    const request = r.exists ? r.data() : null
+    const venueId = typeof request?.venueId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(request.venueId) ? request.venueId : ''
+    if (!venueId) return { ok: false, status: request?.status || 'missing' }
+    const venueRef = db.doc(`users/${venueId}`)
+    const claimantId = typeof request.claimedBy === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(request.claimedBy) ? request.claimedBy : ''
+    const claimantRef = claimantId ? db.doc(`users/${claimantId}`) : null
+    const v = await tx.get(venueRef)
+    const c = claimantRef ? await tx.get(claimantRef) : null
+    const plan = buildRevocation({ requestId, request, venue: v.exists ? v.data() : null, claimantDoc: c?.exists ? c.data() : null, reviewerUid, nowIso })
+    if (!plan) return { ok: false, status: request.status }
+    tx.set(reqRef, plan.requestPatch, { merge: true })
+    if (plan.venuePatch) {
+      const patch = { ...plan.venuePatch }
+      for (const f of plan.venueDelete) patch[f] = FieldValue.delete()
+      tx.set(venueRef, patch, { merge: true })
+    }
+    if (plan.claimantPatch && claimantRef) tx.set(claimantRef, plan.claimantPatch, { merge: true })
+    return { ok: true, venueId, moveBookingsFrom: plan.moveBookingsFrom, supportRef: normalizeSupportRef(request.supportRef) }
+  })
+  if (result.ok && result.moveBookingsFrom) {
+    // Bookings that followed the claim go back to the listing (best effort, like the claim itself).
+    try {
+      const appts = await db.collection('appointments').where('barberId', '==', result.moveBookingsFrom).limit(450).get()
+      if (!appts.empty) {
+        const batch = db.batch()
+        appts.docs.forEach((d) => batch.update(d.ref, { barberId: result.venueId }))
+        await batch.commit()
+      }
+    } catch {
+      console.error(JSON.stringify({ kind: 'claim_revoke_move_bookings_failed', venueId: result.venueId, supportRef: result.supportRef }))
+    }
+  }
+  if (result.ok) {
+    await recordClaimEvent({ stage: 'admin_review', outcome: 'ok', supportRef: result.supportRef, requestId, venueId: result.venueId, reviewerUid, status: 'revoked' })
+  }
+  return result
+}
+
+/** Admin claims page: { requestId } → { revoked, status }. Admin custom claim only. */
+export const primpy_revokeVenueClaim = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  if (req.auth?.token?.admin !== true) throw new HttpsError('permission-denied', 'Only Primpy admins can revoke claims.')
+  const requestId = typeof req.data?.requestId === 'string' ? req.data.requestId.trim() : ''
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) throw new HttpsError('invalid-argument', 'Missing or invalid requestId.')
+  const r = await revokeClaim(requestId, uid)
+  if (!r.ok) throw new HttpsError('failed-precondition', `This request is ${r.status}; there is nothing to revoke.`)
+  return { revoked: true, status: 'revoked' }
+})
+
+const pageHtml = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title></head>
+<body style="font-family:Helvetica,Arial,sans-serif;max-width:480px;margin:40px auto;padding:0 20px;color:#1d2b2a"><h2 style="color:#0f766e">Primpy</h2>${body}</body></html>`
+
+/**
+ * The digest's revoke link. GET only shows a page with one Revoke button (mail scanners open
+ * links, so opening the link must never change anything); pressing it POSTs and revokes.
+ */
+export const primpy_revokeAutoClaim = onRequest({ region: 'europe-west2', secrets: [CLAIM_REVOKE_SECRET], maxInstances: 5 }, async (req, res) => {
+  res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex')
+  const params = req.method === 'POST' ? (req.body || {}) : req.query
+  const check = verifyRevoke(CLAIM_REVOKE_SECRET.value(), { r: params.r, e: params.e, s: params.s })
+  if (!check.ok) {
+    res.status(400).type('html').send(pageHtml('Link not valid', `<p>This revoke link is ${check.reason === 'expired' ? 'out of date' : 'not valid'}. Revoke the claim from the admin claims page instead.</p>`))
+    return
+  }
+  const esc = (x) => String(x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+  if (req.method === 'GET') {
+    const snap = await db.collection(CLAIM_REQUESTS).doc(check.requestId).get()
+    const d = snap.data() || {}
+    res.type('html').send(pageHtml('Revoke claim', `<p>Revoke <b>${esc(d.claimantName || 'this person')}</b>'s claim on <b>${esc(d.venueName || 'this venue')}</b>? Their link stops working, and if they already claimed it the listing goes back to unclaimed.</p>
+<p>Status now: <b>${esc(d.status || 'unknown')}</b></p>
+<form method="post"><input type="hidden" name="r" value="${esc(params.r)}"><input type="hidden" name="e" value="${esc(params.e)}"><input type="hidden" name="s" value="${esc(params.s)}">
+<button type="submit" style="background:#b42318;color:#fff;border:0;padding:12px 20px;border-radius:10px;font-weight:700;font-size:16px">Revoke claim</button></form>`))
+    return
+  }
+  if (req.method !== 'POST') {
+    res.set('Allow', 'GET, POST').status(405).send('Method not allowed')
+    return
+  }
+  const r = await revokeClaim(check.requestId, 'digest-revoke-link')
+  res.type('html').send(pageHtml('Claim revoked', r.ok ? '<p>Revoked. The listing can be claimed again.</p>' : `<p>Nothing to revoke: this request is ${esc(r.status)}.</p>`))
+})
+
+/**
+ * Daily: email the Primpy team (PRIMPY_CLAIM_DIGEST_TO, comma-separated) the claims auto-approved
+ * in the last 24 hours, each with a revoke link. Nothing is sent on a day without any.
+ */
+export const primpy_autoClaimDigest = supplyOnSchedule(
+  { schedule: 'every day 08:13', timeZone: 'Europe/London', region: 'europe-west2', secrets: [RESEND_API_KEY, CLAIM_REVOKE_SECRET] },
+  async () => {
+    const to = String(process.env.PRIMPY_CLAIM_DIGEST_TO || '').split(',').map((x) => x.trim()).filter(Boolean)
+    const nowMs = Date.now()
+    const since = new Date(nowMs - 86_400_000).toISOString()
+    const snap = await db.collection(CLAIM_REQUESTS).where('autoApprovedAt', '>=', since).limit(200).get()
+    if (snap.empty) return
+    if (!to.length) {
+      console.error(JSON.stringify({ severity: 'ALERT', kind: 'claim_digest_no_recipients', count: snap.size }))
+      return
+    }
+    const items = snap.docs.map((d) => {
+      const x = d.data()
+      return {
+        requestId: d.id, venueId: x.venueId, venueName: x.venueName, claimantName: x.claimantName, claimantEmail: x.claimantEmail,
+        domain: x.autoApproval?.domain || '', status: x.status, at: x.autoApprovedAt,
+        revokeUrl: revokeUrl(`${FUNCTIONS_URL}/primpy_revokeAutoClaim`, CLAIM_REVOKE_SECRET.value(), d.id, nowMs),
+      }
+    })
+    const day = new Date(nowMs).toISOString().slice(0, 10)
+    const mail = digestEmail(items, { day, adminUrl: `${SITE_URL}/admin/claims` })
+    for (const [i, addr] of to.entries()) {
+      await sendEmail({ apiKey: RESEND_API_KEY.value(), from: EMAIL_FROM, to: addr, idempotencyKey: `primpy-claim-digest-${day}-${i}`, ...mail })
+        .catch((e) => console.error(JSON.stringify({ kind: 'claim_digest_send_failed', message: String(e?.message || e).slice(0, 200) })))
+    }
+  },
+)
+
 export const primpy_checkStuckClaims = supplyOnSchedule(
   { schedule: 'every 6 hours', region: 'europe-west2' },
   async () => {
@@ -1575,6 +1989,8 @@ export const primpy_sendLastMinuteSlot = onCall({ region: 'europe-west2' }, asyn
  *   primpyStripeCustomers/{uid}       the customer's Stripe customer id (saved cards)
  *   primpyConnectAccounts/{venueId}   the venue's Primpy Stripe Express account (payouts)
  *   primpyStripeEvents/{eventId}      webhook idempotency
+ *   primpyVenueClients/{venueId}__{uid}  which payment was this client's first paid booking with the
+ *                                     venue (the one that carries the new-client fee, feePolicy.js)
  */
 import Stripe from 'stripe'
 import { onSchedule as paymentsOnSchedule } from 'firebase-functions/v2/scheduler'
@@ -1592,6 +2008,7 @@ import {
   checkIntent,
   paymentIntentParams,
   paymentsEnabled,
+  payoutAmounts,
   payoutDecision,
   refundDecision,
   refundedFields,
@@ -1607,6 +2024,38 @@ const PAYMENTS = 'primpyPayments'
 const STRIPE_CUSTOMERS = 'primpyStripeCustomers'
 const CONNECT_ACCOUNTS = 'primpyConnectAccounts'
 const STRIPE_EVENTS = 'primpyStripeEvents'
+const VENUE_CLIENTS = 'primpyVenueClients'
+const venueClientRef = (venueId, uid) => db.doc(`${VENUE_CLIENTS}/${venueId}__${uid}`)
+
+/**
+ * Is this payment the client's first paid Primpy booking with the venue? Decided once, when the
+ * venue is first paid for one of the client's bookings, and kept on a marker doc so it never
+ * flips and two payouts can't both count as "first". A booking that was fully refunded never
+ * reaches a payout, so it doesn't use up the client's first booking.
+ */
+async function claimNewClient(ledgerRef, ledger) {
+  if (typeof ledger.newClient === 'boolean') return ledger.newClient
+  const markerRef = venueClientRef(ledger.venueId, ledger.uid)
+  return db.runTransaction(async (tx) => {
+    const [l, m] = [await tx.get(ledgerRef), await tx.get(markerRef)]
+    if (typeof l.get('newClient') === 'boolean') return l.get('newClient')
+    const newClient = !m.exists || m.get('firstPaymentIntentId') === ledgerRef.id
+    if (!m.exists) tx.create(markerRef, { venueId: ledger.venueId, uid: ledger.uid, firstPaymentIntentId: ledgerRef.id, at: FieldValue.serverTimestamp() })
+    tx.update(ledgerRef, { newClient })
+    return newClient
+  })
+}
+
+/** What Stripe charged to take this payment (its balance transaction fee), cached on the ledger. */
+async function cardFeeFor(stripe, ledgerRef, ledger) {
+  if (Number.isInteger(ledger.cardFeeMinor)) return ledger.cardFeeMinor
+  if (!ledger.chargeId) return 0
+  const charge = await stripe.charges.retrieve(ledger.chargeId, { expand: ['balance_transaction'] })
+  const fee = charge.balance_transaction && typeof charge.balance_transaction === 'object' ? charge.balance_transaction.fee : null
+  if (!Number.isInteger(fee)) throw new Error('card fee not available yet')
+  await ledgerRef.update({ cardFeeMinor: fee })
+  return fee
+}
 const payOpts = { region: 'europe-west2', secrets: [STRIPE_SECRET_KEY] }
 const stripeIdOf = (v) => (typeof v === 'string' ? v : v?.id ?? null)
 const safeId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('/')
@@ -1652,6 +2101,8 @@ async function bookableVenue(venueId, uid) {
   const snap = await db.doc(`users/${venueId}`).get()
   const venue = snap.data()
   if (!snap.exists || !['barber', 'admin'].includes(venue.role)) throw new BookingError('failed-precondition', 'Venue not found.')
+  // An outreach preview claimed but not yet published can't be booked, even by id.
+  if (venue.publishState === 'draft') throw new BookingError('failed-precondition', 'Venue not found.')
   return venue
 }
 
@@ -1677,6 +2128,10 @@ export const primpy_startBookingPayment = onCall(payOpts, async (req) => {
     if (clashes(busyRanges(sameDay.docs.map((s) => ({ id: s.id, data: s.data() })), null, venueBlockedRanges(venue, d.date)), d.time, items.duration)) {
       throw new BookingError('already-exists', TAKEN)
     }
+    // The customer pays exactly amountMinor (the listed price or the venue's deposit). Primpy's fee
+    // comes out of the venue's payout; record what it is expected to be (feePolicy.js).
+    const newClientAtCheckout = !(await venueClientRef(d.venueId, uid).get()).exists
+    const feeQuote = payoutAmounts(amountMinor, { newClient: newClientAtCheckout })
     const customerId = await stripeCustomer(stripe, uid)
     let paymentMethodId = null
     if (d.paymentMethodId != null) {
@@ -1698,6 +2153,7 @@ export const primpy_startBookingPayment = onCall(payOpts, async (req) => {
       treatmentIds: items.serviceIds, date: d.date, time: d.time,
       notes: typeof d.notes === 'string' ? d.notes.slice(0, 1000) : '',
       status: 'created', payoutStatus: 'none', capturedMinor: 0, refundedMinor: 0,
+      newClientAtCheckout, feeQuote: { commissionMinor: feeQuote.commissionMinor, cardFee: 'stripe' },
       createdAt: FieldValue.serverTimestamp(),
     }, { merge: true })
     return { paymentIntentId: pi.id, clientSecret: pi.client_secret, amount: toMajor(amountMinor), price: items.price }
@@ -2035,17 +2491,25 @@ export const primpy_paymentsPayoutSweep = paymentsOnSchedule(
           if (d.why === 'nothing_kept' || d.why === 'no_booking') await s.ref.update({ payoutStatus: 'none' })
           continue
         }
+        const newClient = await claimNewClient(s.ref, ledger)
+        const cardFeeMinor = await cardFeeFor(stripe, s.ref, ledger)
+        const amounts = payoutAmounts(d.keptMinor, { newClient, cardFeeMinor })
+        const fees = { newClient, keptMinor: amounts.keptMinor, commissionMinor: amounts.commissionMinor, cardFeeMinor: amounts.cardFeeMinor }
+        if (amounts.payoutMinor <= 0) {
+          await s.ref.update({ payoutStatus: 'none', owedMinor: 0, fees })
+          continue
+        }
         const destination = await accountFor(ledger.venueId)
         if (!destination) {
-          await s.ref.update({ payoutStatus: 'awaiting_account', owedMinor: d.amountMinor })
+          await s.ref.update({ payoutStatus: 'awaiting_account', owedMinor: amounts.payoutMinor, fees })
           continue
         }
         const t = await createHostTransfer(stripe, {
-          amountMinor: d.amountMinor, currency: CURRENCY, destination, bookingId: `primpy_${ledger.apptId}`,
+          amountMinor: amounts.payoutMinor, currency: CURRENCY, destination, bookingId: `primpy_${ledger.apptId}`,
           sourceTransaction: ledger.chargeId || null, idempotencyKey: `primpy-payout-${ledger.apptId}`,
           description: `Primpy booking ${ledger.apptId}`, metadata: { app: APP_TAG, appointmentId: ledger.apptId, venueId: ledger.venueId },
         })
-        await s.ref.update({ payoutStatus: 'paid', owedMinor: 0, payout: { transferId: t.transferId, amountMinor: t.amountMinor, at: new Date().toISOString() } })
+        await s.ref.update({ payoutStatus: 'paid', owedMinor: 0, fees, payout: { transferId: t.transferId, amountMinor: t.amountMinor, at: new Date().toISOString() } })
         paid++
       } catch (e) {
         console.error(`[primpy] payout for ${s.id} failed`, e?.message)

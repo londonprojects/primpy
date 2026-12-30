@@ -12,6 +12,7 @@ export const APP_ROUTES = [
   '/for-business',
   '/claim/:id',
   '/admin/claims',
+  '/admin/outreach',
   '/search',
   '/venue/:id',
   '/preview/:id',

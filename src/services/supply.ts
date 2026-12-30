@@ -153,7 +153,11 @@ export interface ClaimRequest {
   claimantPhone?: string;
   role: ClaimRole;
   message?: string;
-  status: 'pending' | 'approved' | 'rejected' | 'claimed';
+  status: 'pending' | 'approved' | 'rejected' | 'claimed' | 'revoked';
+  /** Approved without a person: verified email on the venue's own website domain. */
+  autoApproved?: boolean;
+  /** Why an auto-approval was or wasn't made (e.g. domain_mismatch, free_or_platform_email). */
+  autoReason?: string;
   createdAt: string;
   linkExpiresAt?: string;
   reviewedBy?: string;
@@ -191,6 +195,11 @@ export async function listClaimRequests(): Promise<ClaimRequest[]> {
       reviewedBy: typeof x.reviewedBy === 'string' ? x.reviewedBy : undefined,
       emailStatus: typeof x.emailStatus === 'string' ? (x.emailStatus as ClaimEmailStatus) : undefined,
       emailErrorCode: typeof x.emailErrorCode === 'string' ? x.emailErrorCode : undefined,
+      autoApproved: x.autoApproved === true,
+      autoReason:
+        x.autoApproval && typeof x.autoApproval === 'object' && typeof (x.autoApproval as { reason?: unknown }).reason === 'string'
+          ? String((x.autoApproval as { reason: string }).reason)
+          : undefined,
     };
   });
 }
@@ -210,6 +219,16 @@ const reviewClaimFn = httpsCallable<
 export async function reviewClaim(requestId: string, decision: 'approve' | 'reject', note = '') {
   await authReady();
   const { data } = await reviewClaimFn({ requestId, decision, note });
+  return data;
+}
+
+const revokeClaimFn = httpsCallable<{ requestId: string }, { revoked: boolean; status: 'revoked' }>(functions, 'primpy_revokeVenueClaim');
+
+/** Admins: revoke an approved or completed claim; the listing becomes claimable again. */
+export async function revokeClaim(requestId: string) {
+  await authReady();
+  const { data } = await revokeClaimFn({ requestId });
+  invalidateVenuesCache();
   return data;
 }
 
