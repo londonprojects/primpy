@@ -10,3 +10,6 @@ dist-ssr
 
 # Firebase emulator logs
 *-debug.log
+
+# Outreach preview output (contains claim links)
+outreach-previews-*.csv

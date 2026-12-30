@@ -102,7 +102,10 @@ export default function AdminClaimsPage() {
     <div className="wrap w880 page">
       <div className="between" style={{ marginBottom: 18 }}>
         <h1 className="h-page" style={{ margin: 0 }}>Claim requests</h1>
-        <button className="btn btn-outline btn-sm h40" onClick={load}>Refresh</button>
+        <div className="row" style={{ gap: 8 }}>
+          <Link to="/admin/outreach" className="btn btn-outline btn-sm h40">Outreach previews</Link>
+          <button className="btn btn-outline btn-sm h40" onClick={load}>Refresh</button>
+        </div>
       </div>
       {error ? (
         <ErrorCard title="Couldn’t load claim requests" text={error} onRetry={load} />

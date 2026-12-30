@@ -493,6 +493,229 @@ export const primpy_claimVenuePreview = onCall({ region: 'europe-west2' }, async
   return claimed
 })
 
+/* ---------- OUTREACH previews: CSV -> private unpublished previews, email-bound claim, publish, nudge ----------
+ * Logic and data model: outreachPreviews.js (pure, tested), websitePrefill.js, safeFetch.js.
+ * outreach_previews/* has no client rule, so the rules' catch-all denies every client read/write. */
+import { onSchedule as outreachOnSchedule } from 'firebase-functions/v2/scheduler'
+import {
+  MAX_IMPORT_ROWS,
+  OUTREACH_COLLECTION,
+  REMOVED_PREVIEW_DROPS,
+  buildOutreachClaimPatch,
+  buildPublishPatch,
+  fetchWebsitePrefill,
+  firestoreOutreachStore,
+  isOutreachPreviewId,
+  maskEmail,
+  nudgeDue,
+  outreachNudgeEmail,
+  outreachPreviewState,
+  outreachRemoveState,
+  publicOutreachPreview,
+  publishChecklist,
+  readOutreachCsv,
+  runOutreachImport,
+  toOutputCsv,
+} from './outreachPreviews.js'
+
+const OUTREACH_BATCHES = 'outreach_batches'
+
+function outreachArgs(req) {
+  const d = req.data ?? {}
+  const id = typeof d.id === 'string' ? d.id.trim() : ''
+  const token = typeof d.token === 'string' ? d.token.trim() : ''
+  if (!isOutreachPreviewId(id) || !token || token.length > 200) {
+    throw new HttpsError('invalid-argument', 'This preview link is missing its id or token.')
+  }
+  return { id, token }
+}
+
+/**
+ * Admin only (Firebase Auth custom claim `admin: true`). { csv: string, apply?: boolean }
+ * -> { batchId, apply, counts, results: [{ name, email, preview_link, status }], csv }.
+ * Dry run unless apply === true. Create-only: never updates an existing listing or preview,
+ * so a rerun creates nothing and never rotates a token. Raw links exist only in this response.
+ */
+export const primpy_importOutreachPreviews = onCall(
+  { region: 'europe-west2', timeoutSeconds: 540, memory: '512MiB' },
+  async (req) => {
+    const uid = signedInCustomer(req)
+    if (req.auth?.token?.admin !== true) throw new HttpsError('permission-denied', 'Only Primpy admins can import outreach previews.')
+    const d = req.data ?? {}
+    if (typeof d.csv !== 'string' || !d.csv.trim()) throw new HttpsError('invalid-argument', 'Upload a CSV with salon name, website, area and email.')
+    if (d.csv.length > 500_000) throw new HttpsError('invalid-argument', 'That CSV is too large.')
+    const rows = readOutreachCsv(d.csv)
+    if (!rows.length) throw new HttpsError('invalid-argument', 'The CSV has no salons in it.')
+    if (rows.length > MAX_IMPORT_ROWS) throw new HttpsError('invalid-argument', `At most ${MAX_IMPORT_ROWS} salons per import. Split the file.`)
+    const apply = d.apply === true
+    const batchRef = db.collection(OUTREACH_BATCHES).doc()
+    const { results, counts } = await runOutreachImport(rows, {
+      store: firestoreOutreachStore(db),
+      prefill: d.prefill === false ? null : fetchWebsitePrefill,
+      apply,
+      siteUrl: SITE_URL,
+      createdBy: uid,
+      batchId: batchRef.id,
+    })
+    if (apply) {
+      // Counts and ids only: the links (tokens) are never stored.
+      await batchRef.set({ createdAt: new Date().toISOString(), createdBy: uid, rows: rows.length, counts, previewIds: results.filter((r) => r.preview_link).map((r) => r.id) }).catch(() => {})
+    }
+    const out = results.map(({ name, email, preview_link, status }) => ({ name, email, preview_link, status }))
+    return { batchId: apply ? batchRef.id : null, apply, counts, results: out, csv: toOutputCsv(out) }
+  },
+)
+
+/** Token holder (no sign-in needed): the preview's venue fields, or why it can't be shown. */
+export const primpy_getOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const { id, token } = outreachArgs(req)
+  const ref = db.collection(OUTREACH_COLLECTION).doc(id)
+  const snap = await ref.get()
+  const data = snap.exists ? snap.data() : null
+  const state = outreachPreviewState(data, token, Date.now())
+  if (!state.ok) {
+    if (state.reason === 'already-claimed' && data?.publishedAt && data?.claimedBy) {
+      return { ok: false, reason: state.reason, message: 'This page is live.', liveVenueId: data.claimedBy }
+    }
+    return { ok: false, reason: state.reason, message: state.message }
+  }
+  const nowIso = new Date().toISOString()
+  await ref.set({ previewViews: FieldValue.increment(1), previewLastOpenedAt: nowIso, ...(data.previewOpenedAt ? {} : { previewOpenedAt: nowIso }) }, { merge: true }).catch(() => {})
+  return { ok: true, id, venue: publicOutreachPreview(data), expiresAt: new Date(state.expiresAt).toISOString(), emailHint: maskEmail(data.outreachEmail) }
+})
+
+/**
+ * Claim from the link, no admin approval: needs the link's token (not expired) AND the signed-in
+ * account's email (Firebase Auth, lowercased) to be the address the link was sent to.
+ * The venue moves onto the claimant's users/{uid} doc UNPUBLISHED (listingStatus 'unlisted',
+ * publishState 'draft'); nothing is public until primpy_publishVenue.
+ */
+export const primpy_claimOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  const { id, token } = outreachArgs(req)
+  const email = typeof req.auth?.token?.email === 'string' ? req.auth.token.email.trim().toLowerCase() : ''
+  const previewRef = db.collection(OUTREACH_COLLECTION).doc(id)
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+  return db.runTransaction(async (tx) => {
+    const [previewSnap, userSnap] = await Promise.all([tx.get(previewRef), tx.get(userRef)])
+    const preview = previewSnap.exists ? previewSnap.data() : null
+    const state = outreachPreviewState(preview, token, Date.now(), { claimantEmail: email, claimantUid: uid })
+    if (!state.ok) {
+      if (state.reason === 'already-yours') return { venueId: uid, shopName: String(preview.shopName || 'Your venue'), already: true }
+      // Never 'not-found' from a callable (the web app reads it as "not deployed").
+      throw new HttpsError(state.reason === 'wrong-email' ? 'permission-denied' : 'failed-precondition', state.message)
+    }
+    const userData = userSnap.exists ? userSnap.data() : {}
+    if (
+      ['barber', 'admin'].includes(userData?.role) &&
+      Array.isArray(userData?.barberServices) &&
+      userData.barberServices.length > 0 &&
+      userData.claimedFromOutreachPreviewId !== id
+    ) {
+      throw new HttpsError('failed-precondition', `This account already manages "${userData.shopName || 'another venue'}". Sign up with a new account using ${maskEmail(email)} to claim "${preview.shopName || 'this salon'}".`)
+    }
+    tx.set(userRef, buildOutreachClaimPatch(preview, id, userData, nowIso, email), { merge: true })
+    tx.update(previewRef, { status: 'claimed', claimedBy: uid, claimedAt: nowIso, claimTokenHash: FieldValue.delete(), nudgeSentAt: null, updatedAt: nowIso })
+    return { venueId: uid, shopName: String(preview.shopName || 'Your venue'), already: false }
+  })
+})
+
+/** "Remove this preview" from the link (no sign-in): hides it for good and keeps only what stops a rerun recreating it. */
+export const primpy_removeOutreachPreview = onCall({ region: 'europe-west2' }, async (req) => {
+  const { id, token } = outreachArgs(req)
+  const ref = db.collection(OUTREACH_COLLECTION).doc(id)
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    const state = outreachRemoveState(snap.exists ? snap.data() : null, token)
+    if (!state.ok) throw new HttpsError('failed-precondition', state.message)
+    if (state.already) return { removed: true }
+    const patch = { status: 'removed', removedAt: new Date().toISOString() }
+    for (const f of REMOVED_PREVIEW_DROPS) patch[f] = FieldValue.delete()
+    tx.update(ref, patch)
+    return { removed: true }
+  })
+})
+
+/**
+ * Owner: publish their claimed venue once the checklist is done (details, photo, prices).
+ * Requires a verified sign-in email: the claim only needed the emailed link, publishing is the public step.
+ */
+export const primpy_publishVenue = onCall({ region: 'europe-west2' }, async (req) => {
+  const uid = signedInCustomer(req)
+  if (req.auth?.token?.email_verified !== true) {
+    throw new HttpsError('failed-precondition', 'Verify your email address first: we’ve sent you a link. Then press Publish again.')
+  }
+  const userRef = db.doc(`users/${uid}`)
+  const nowIso = new Date().toISOString()
+  const res = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(userRef)
+    const doc = snap.exists ? snap.data() : null
+    if (!doc || !['barber', 'admin'].includes(doc.role)) throw new HttpsError('failed-precondition', 'Only venue accounts can publish.')
+    const c = publishChecklist(doc)
+    if (c.published) return { published: true, already: true, previewId: doc.claimedFromOutreachPreviewId || null }
+    if (!c.canPublish) throw new HttpsError('failed-precondition', `Finish these first: ${c.missing.join(', ')}.`)
+    tx.set(userRef, buildPublishPatch(nowIso), { merge: true })
+    return { published: true, already: false, previewId: doc.claimedFromOutreachPreviewId || null }
+  })
+  if (!res.already && isOutreachPreviewId(res.previewId)) {
+    await db.collection(OUTREACH_COLLECTION).doc(res.previewId).set({ publishedAt: nowIso }, { merge: true }).catch(() => {})
+  }
+  return { published: true, already: res.already }
+})
+
+/** One reminder email, 2 days after a claim, if the owner still hasn't published. nudgeSentAt makes it once only. */
+export const primpy_outreachNudges = outreachOnSchedule(
+  { schedule: 'every 6 hours', region: 'europe-west2', secrets: [RESEND_API_KEY] },
+  async () => {
+    const snap = await db.collection(OUTREACH_COLLECTION).where('nudgeSentAt', '==', null).limit(300).get()
+    const nowMs = Date.now()
+    for (const d of snap.docs) {
+      const preview = d.data()
+      if (preview.status !== 'claimed' || !preview.claimedBy) continue
+      const ownerRef = db.doc(`users/${preview.claimedBy}`)
+      const nowIso = new Date().toISOString()
+      // Claim the nudge in a transaction so overlapping runs can't both send it.
+      const due = await db.runTransaction(async (tx) => {
+        const [p, o] = await Promise.all([tx.get(d.ref), tx.get(ownerRef)])
+        const pd = p.data()
+        const od = o.exists ? o.data() : null
+        if (pd?.nudgeSentAt) return null
+        if (!nudgeDue(pd, od, nowMs)) {
+          // Published (or owner gone) after the 2 days: record that no nudge is needed, so it's never sent.
+          if (toNudgeAge(pd, nowMs) && (!od || publishChecklist(od).published)) tx.update(d.ref, { nudgeSentAt: 'not-needed' })
+          return null
+        }
+        tx.update(d.ref, { nudgeSentAt: nowIso })
+        return od
+      })
+      if (!due) continue
+      try {
+        let to = ''
+        try { to = (await getAuth().getUser(preview.claimedBy)).email || '' } catch { /* deleted */ }
+        if (!to) throw new Error('no email')
+        const mail = outreachNudgeEmail({ shopName: due.shopName || preview.shopName, siteUrl: SITE_URL, checklist: publishChecklist(due) })
+        await sendEmail({ apiKey: RESEND_API_KEY.value(), from: EMAIL_FROM, idempotencyKey: `primpy-outreach-nudge-${d.id}`, to, ...mail })
+      } catch (err) {
+        if (String(err?.message) === 'no email') {
+          await d.ref.update({ nudgeSentAt: 'no-email' }).catch(() => {})
+        } else {
+          // Release so the next run retries; Resend's Idempotency-Key stops a double send meanwhile.
+          await d.ref.update({ nudgeSentAt: null }).catch(() => {})
+          console.error(JSON.stringify({ kind: 'outreach_nudge_failed', previewId: d.id }))
+        }
+      }
+    }
+  },
+)
+
+/** True once 2 days have passed since the claim. */
+function toNudgeAge(preview, nowMs) {
+  const at = Date.parse(preview?.claimedAt || '')
+  return Number.isFinite(at) && nowMs - at >= 2 * 86_400_000
+}
+/* ---------- end OUTREACH ---------- */
+
 /* ---------- Spot Slots Model A: Service Sync + Signed Webhook & Payout Ledger ---------- */
 
 const SPOT_BOOKINGS_COLLECTION = 'spotBookings'
